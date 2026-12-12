@@ -567,7 +567,7 @@ ok(fphunt_chat_ensure($empty, $now) === true
    && count(fphunt_chat_rooms($empty, $now)) === 1,
    'fresh DB: hunt chat tables lazy-created, HQ seeded');
 
-// --- Brand: /hunt/ Pork Hunt vs /chase/ Pork Chase ----------
+// --- Brand: /hunt/ Pork Hunt vs /chase/ Flying Pig Chase ---
 ok(fphunt_brand_detect('/hunt/','/hunt/index.php','auto') === 'hunt',
    'brand: /hunt/ is hunt');
 ok(fphunt_brand_detect('/chase/','/chase/index.php','auto') === 'chase',
@@ -579,17 +579,24 @@ ok(fphunt_brand_detect('/chase/','/hunt/index.php','hunt') === 'hunt'
    && fphunt_brand_detect('/hunt/','/hunt/index.php','chase') === 'chase'
    && fphunt_brand_detect('/other/','/index.php','bogus') === 'hunt',
    'brand: config override wins, bogus falls back to hunt');
-ok(fphunt_brand_word('name','chase') === 'Pork Chase'
+ok(fphunt_brand_word('name','chase') === 'Flying Pig Chase'
+   && fphunt_brand_word('other_name','hunt') === 'Flying Pig Chase'
    && fphunt_brand_word('hq','chase') === 'Chase HQ'
-   && fphunt_brand_word('name','hunt') === 'Pork Hunt',
-   'brand: name/HQ words');
+   && fphunt_brand_word('name','hunt') === 'Pork Hunt'
+   && fphunt_brand_word('other_name','chase') === 'Pork Hunt',
+   'brand: name/HQ words (Flying Pig Chase, Chase HQ kept)');
 ok(fphunt_brand_text('Pork Hunt: happy hunting, hunters! '
        . 'HUNT list, hunted piggies, hunter\'s log', 'chase')
-   === 'Pork Chase: happy chasing, chasers! '
+   === 'Flying Pig Chase: happy chasing, chasers! '
        . 'CHASE list, chased piggies, chaser\'s log',
    'brand: text swap case/plural/possessive');
 ok(fphunt_brand_text('Pork Hunt hunting', 'hunt')
-   === 'Pork Hunt hunting', 'brand: hunt text unchanged');
+   === 'Pork Hunt hunting'
+   && fphunt_brand_text("Pork Hunt's own rooms", 'chase')
+       === "Flying Pig Chase's own rooms"
+   && strpos(fphunt_brand_text('Pork Hunt', 'chase'),
+       'Pork Chase') === false,
+   'brand: hunt unchanged; chase name/possessive, no Pork Chase');
 ok(fphunt_brand_room_name('Hunt HQ', true, 'chase') === 'Chase HQ'
    && fphunt_brand_room_name('Hunt HQ', true, 'hunt') === 'Hunt HQ'
    && fphunt_brand_room_name('The Pigpen', true, 'chase') === 'The Pigpen'

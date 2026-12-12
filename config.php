@@ -13,7 +13,7 @@ fphunt_def('FPHUNT_CHAT_URL','/chat/');
 fphunt_def('FPHUNT_SPOT_URL','/spot/');
 fphunt_def('FPHUNT_WAP_URL','/wap/');
 fphunt_def('FPHUNT_POLL_SECONDS',30);
-// --- Brand: Pork Hunt (/hunt/) vs Pork Chase (/chase/) -----
+// --- Brand: Pork Hunt (/hunt/) vs Flying Pig Chase (/chase/)
 // One codebase, two folders (copy, symlink, or Apache rewrite
 // from chase/ to hunt/). Brand auto-detects from the request
 // URL path segment - REQUEST_URI first, so an internal rewrite
@@ -46,7 +46,7 @@ function fphunt_brand() {
 function fphunt_brand_dict($brand = null) {
     $brand = $brand === null ? fphunt_brand() : $brand;
     if ($brand === 'chase') {
-        return array('brand'=>'chase','name'=>'Pork Chase',
+        return array('brand'=>'chase','name'=>'Flying Pig Chase',
             'noun'=>'chase','Noun'=>'Chase','verb'=>'chase',
             'ing'=>'chasing','Ing'=>'Chasing','er'=>'chaser',
             'ers'=>'chasers','ed'=>'chased','hq'=>'Chase HQ',
@@ -56,7 +56,7 @@ function fphunt_brand_dict($brand = null) {
         'noun'=>'hunt','Noun'=>'Hunt','verb'=>'hunt',
         'ing'=>'hunting','Ing'=>'Hunting','er'=>'hunter',
         'ers'=>'hunters','ed'=>'hunted','hq'=>'Hunt HQ',
-        'other'=>'chase','other_name'=>'Pork Chase');
+        'other'=>'chase','other_name'=>'Flying Pig Chase');
 }
 function fphunt_brand_word($key, $brand = null) {
     $d = fphunt_brand_dict($brand);
@@ -67,6 +67,14 @@ function fphunt_brand_word($key, $brand = null) {
 function fphunt_brand_text($text, $brand = null) {
     $brand = $brand === null ? fphunt_brand() : $brand;
     if ($brand !== 'chase') return $text;
+    // Product name is not a plain hunt->chase swap.
+    $text = preg_replace_callback('/\bpork hunt\b/i',
+        function ($m) {
+            if ($m[0] === strtoupper($m[0])) return 'FLYING PIG CHASE';
+            if ($m[0][0] === strtoupper($m[0][0]))
+                return 'Flying Pig Chase';
+            return 'flying pig chase';
+        }, (string)$text);
     $map = array('hunting'=>'chasing','hunters'=>'chasers',
         'hunter'=>'chaser','hunted'=>'chased','hunts'=>'chases',
         'hunt'=>'chase');

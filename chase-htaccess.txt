@@ -1,9 +1,9 @@
-# Pork Chase alias for Pork Hunt.
+# Flying Pig Chase alias for Pork Hunt.
 # Plain FTP cannot create symlinks, so use this instead:
 # create public_html/chase/ and put this file in it renamed
 # to .htaccess. /chase/, /chase/api.php, /chase/admin.php and
 # /chase/assets/... then serve the hunt/ files while the URL
-# stays /chase/ - the app brands itself "Pork Chase" from the
+# stays /chase/ - the app brands itself "Flying Pig Chase" from the
 # URL. Same database, login, chat rooms and settings as /hunt/.
 # Requires Apache mod_rewrite (standard on cPanel hosting).
 RewriteEngine On

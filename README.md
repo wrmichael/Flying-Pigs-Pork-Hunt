@@ -172,7 +172,7 @@ PHP 7.4 compatible.
    badges against a known needed state. Admins: `admin.php`
    for hunt chat settings (linked from the top panel).
 
-### Optional: /chase/ (Pork Chase)
+### Optional: /chase/ (Flying Pig Chase)
 
 Same page, chase wording everywhere (title, splash, buttons,
 chat dock — factory "Hunt HQ" shows as "Chase HQ"; an

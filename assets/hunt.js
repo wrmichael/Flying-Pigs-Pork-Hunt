@@ -4,6 +4,12 @@
   var BRAND = window.FPHUNT_BRAND || {name: 'Pork Hunt', hq: 'Hunt HQ'};
   function bt(s) { // brand-swap our own literal strings
     if (BRAND.brand !== 'chase') return s;
+    // Product name is not a plain hunt->chase swap.
+    s = String(s).replace(/\bpork hunt\b/gi, function (w) {
+      if (w === w.toUpperCase()) return 'FLYING PIG CHASE';
+      if (w[0] === w[0].toUpperCase()) return 'Flying Pig Chase';
+      return 'flying pig chase';
+    });
     var map = {hunting:'chasing', hunters:'chasers', hunter:'chaser',
       hunted:'chased', hunts:'chases', hunt:'chase'};
     return String(s).replace(/\b(hunting|hunters|hunter|hunted|hunts|hunt)\b/gi,
