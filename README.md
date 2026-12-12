@@ -4,16 +4,24 @@ A mashup dashboard for the Flying Pigs International QRP Club:
 awards + chat + spotting on one page, built around one question —
 **who's on the air right now, and who do *you* still need?**
 
-Local prototype only (2026-12-12). Not deployed, not pushed.
 Header/footer link back to the club home page (`FPHUNT_HOME_URL`,
-default https://fpqrp.org/).
+default https://fpqrp.org/). Compact header with the club logo
+(`assets/flying-pigs-logo.svg`, also the favicon; larger on the
+splash) — real estate belongs to the hunt list.
 
 ## Panels
 
 1. **🎯 On the air now (hero)** — one hunt list merging the spot
    page's two tables: *Piggies in the Sty* (self-spots) and
-   *Piggies in the Wild* (RBN/cluster via HamQTH). Same piggie in
-   both merges into one row with both source badges. Logged in,
+   *Piggies in the Wild* (RBN/cluster via HamQTH, plus FT8/FT4
+   reception reports via PSK Reporter — PSK badge, "heard by N,
+   best -7 dB"). Same piggie in both merges into one row with
+   all source badges (digital rows merge across the ~3 kHz
+   watering hole). Mode chips (All / CW / SSB / FT8-Digi) and
+   band chips (bands currently on the air) filter the list,
+   persist in localStorage, and the header count reflects the
+   filter. FT8/FT4 rows prefill the log form as FT8/FT4
+   (stored as Digital with dB RST handling, awards-style). Logged in,
    every row is cross-referenced against your awards log (`qsos`)
    and badged/sorted needed-first:
    - **Needed state** (standard WAS, cutoff 2026-12-08)
@@ -25,8 +33,24 @@ default https://fpqrp.org/).
 2. **🏆 Your hunt progress** — WAS x/50, WAS-year, CONUS x/48,
    DX progress to next level (Piglet/Hog/Boar/Flying Pig),
    needed-state chips, pigs worked. Links to `/awards/`.
-3. **💬 In the Sty now** — chat presence + last 5 messages
-   (text only; Morse audio stays in the chat). Links to `/chat/`.
+3. **💬 Sty messenger dock** — a fixed chat dock (bottom-right
+   on desktop, bottom sheet on mobile) that stays on screen
+   wherever you scroll, collapsible to a bar with an unread
+   badge; open/closed state persists in localStorage. Plain
+   text only — **no Morse** audio/readout/stars. It reads and
+   writes the *same* shared `messages`/`presence` tables as
+   `/chat/`, so hunt messages appear in the Morse chat (keyed
+   there for those who want it — there is no Morse flag column;
+   a typed message is stored as plain body text, 500-byte cap,
+   exactly as the chat app stores it) and vice versa.
+   Incremental polling (~5 s open, ~20 s closed for the unread
+   badge), auto-scroll only when already at the bottom,
+   presence names/count in the header, link to the full Morse
+   chat. Logged-out visitors can read; sending needs login.
+   A logged-in hunt viewer counts as present in the Sty via
+   the presence heartbeat — without stealing the seat if
+   another live session (e.g. chat on their phone) holds it.
+   A slim "In the Sty now" presence panel remains in page flow.
 4. **Real-time hunt logging** — every hunt row (logged in, not
    your own spot) has **Log it** and **Spot 'em** buttons opening
    a compact prefilled form (callsign, FP#, name, state/country,
@@ -135,7 +159,7 @@ PHP 7.4 compatible.
 
 ## Tests
 
-`php tests/run-tests.php` — 67 tests: the original 23
+`php tests/run-tests.php` — 93 tests: the original 23
 (counting, merge, badges, sort, degradation) plus hunt logging
 (insert correctness, negative FP#, Digital/dB, DX row, US-country
 drop, validation rejects, exact-dupe block, same-day confirm,
@@ -146,8 +170,14 @@ lookup incl. SK exclusion, non-member log), and spot-'em
 messaging, heard affirmation, own-call/logged-out blocks, mock
 cluster send + W8PIG login + DX command, relay-log mirror,
 spot-only creates no QSO, actor + same-station rate limits,
-spotted badge). Mock cluster only — no real node is ever
-contacted. API also smoke-tested end-to-end (login, CSRF
+spotted badge), PSK Reporter rows (badge, heard-by/best-SNR,
+digital merge, needed-state badge, FT8 prefill mapping), mode
+classification, and the messenger dock backend (history +
+incremental fetch, bot/Javelina badges, chat-identical send
+row, logged-out/empty/500-byte rules, presence heartbeat with
+live-seat protection, absent-table degradation). Mode-chip
+classification also under node: `node tests/filter-test.js`.
+Mock cluster only — no real node is ever contacted. API also smoke-tested end-to-end (login, CSRF
 reject, lookup, log+spot with relay disabled, undo) against a
 seeded demo DB.
 
@@ -156,6 +186,5 @@ seeded demo DB.
 - Name: "Pork Hunt" vs alternatives (Pig Hunt, Bacon Hunt, The
   Hunt)? URL `/hunt/` assumed.
 - Should worked/no-need piggies be hideable (filter chip)?
-- Band filter chips like the spot page?
 - WAP panel: link only until WAP merges into awards (per Wayne).
 - GitHub repo + deploy only after Wayne approves samples.

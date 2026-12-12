@@ -58,6 +58,16 @@ function hunt_table($hunt, $user) {
         }
         if ($r['spotter'] !== '') echo '<span class="dim">de ' . fphunt_h($r['spotter']) . '</span>';
         if ($r['snr'] !== null) echo ' <span class="dim">' . (int)$r['snr'] . ' dB</span>';
+        if (!empty($r['psk_rx']) || $r['psk_heard_by'] !== '') {
+            echo '<span class="dim">heard by ' . max(1, (int)$r['psk_rx']);
+            if ($r['psk_snr'] !== null) {
+                echo ', best ' . ($r['psk_snr'] > 0 ? '+' : '')
+                   . (int)$r['psk_snr'] . ' dB';
+                if ($r['psk_heard_by'] !== '')
+                    echo ' (' . fphunt_h($r['psk_heard_by']) . ')';
+            }
+            echo '</span>';
+        }
         echo '</td><td>';
         if ($r['badges']) {
             foreach ($r['badges'] as $b) {
@@ -106,8 +116,9 @@ function progress_bar($label, $n, $of) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pork Hunt - Flying Pigs QRP Club</title>
-<link rel="stylesheet" href="assets/hunt.css"></head><body>
-<header class="banner"><div class="pig" aria-hidden="true">🐷</div>
+<link rel="stylesheet" href="assets/hunt.css">
+<link rel="icon" type="image/svg+xml" href="assets/flying-pigs-logo.svg"></head><body>
+<header class="banner"><img class="banner-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
 <div class="banner-text"><h1>Pork Hunt</h1>
 <p class="tagline">Who's on the air, and who do <em>you</em> still need?</p></div>
 <a class="btn home-link" href="<?php echo fphunt_h(FPHUNT_HOME_URL); ?>">← Flying Pigs home</a>
@@ -148,15 +159,23 @@ function progress_bar($label, $n, $of) {
 
 <section class="panel hero">
   <h2>🎯 On the air now
-  <span class="count"><?php echo count($hunt); ?> piggie<?php echo count($hunt) === 1 ? '' : 's'; ?>
+  <span class="count" id="huntCount"><?php echo count($hunt); ?> piggie<?php echo count($hunt) === 1 ? '' : 's'; ?>
   <?php if ($user && $neededCount) echo '- ' . $neededCount . ' worth hunting for you'; ?></span></h2>
+  <div id="modeChips" class="chips filter-chips" role="group" aria-label="Filter by mode">
+    <button type="button" data-mode="" class="chip active">All modes</button>
+    <button type="button" data-mode="CW" class="chip">CW</button>
+    <button type="button" data-mode="SSB" class="chip">SSB</button>
+    <button type="button" data-mode="DIGI" class="chip">FT8 / Digi</button>
+  </div>
+  <div id="bandChips" class="chips filter-chips" role="group" aria-label="Filter by band"></div>
   <?php foreach ($huntNotes as $n)
       echo '<p class="fineprint">' . fphunt_h($n) . '</p>'; ?>
   <div id="huntList"><?php hunt_table($hunt, $user); ?></div>
   <p class="fineprint">Sty = spotted themselves on the
   <a href="<?php echo fphunt_h(FPHUNT_SPOT_URL); ?>">spotting page</a>;
-  Wild = heard by RBN skimmers or spotted on the DX cluster.
-  Data provided by HamQTH.com. Refreshes every
+  Wild = heard by RBN skimmers, spotted on the DX cluster, or
+  heard on FT8/FT4 by PSK Reporter receivers.
+  Data provided by HamQTH.com and PSKReporter.info. Refreshes every
   <?php echo (int)FPHUNT_POLL_SECONDS; ?> seconds.</p>
 </section>
 
@@ -178,7 +197,8 @@ function progress_bar($label, $n, $of) {
     <label>Band <select name="band"><option value="">from freq</option>
       <?php foreach (fphunt_bands() as $b) echo '<option>' . $b . '</option>'; ?></select></label>
     <label>Mode <select name="mode"><option>CW</option><option>SSB</option>
-      <option>AM</option><option>Digital</option></select></label>
+      <option>AM</option><option>FT8</option><option>FT4</option>
+      <option>Digital</option></select></label>
     <label>RST sent <input name="rst_sent" value="599"></label>
     <label>RST rcvd <input name="rst_rcvd" value="599"></label>
     <label>Date UTC <input name="qso_date" type="date"
@@ -251,22 +271,17 @@ function progress_bar($label, $n, $of) {
   <div id="chatPanel">
   <?php if (!$chat['available']): ?>
     <p class="empty">Chat tables not found yet.</p>
-  <?php else: ?>
-    <?php if ($chat['presence']): ?>
-      <div class="chips"><?php foreach ($chat['presence'] as $p) {
-          echo '<span class="chip">' . fphunt_h($p['callsign']);
-          if (!empty($p['is_bot'])) echo ' <span class="badge">BOT</span>';
-          elseif (!empty($p['is_javelina'])) echo ' <span class="badge">Javelina</span>';
-          echo '</span>'; } ?></div>
-    <?php else: ?><p class="empty">Nobody in the Sty right now.</p><?php endif; ?>
-    <?php if ($chat['messages']): ?>
-      <ul class="chatlog"><?php foreach ($chat['messages'] as $m) {
-          echo '<li><strong>' . fphunt_h($m['callsign']) . '</strong> '
-             . fphunt_h($m['body']) . ' <span class="dim">'
-             . gmdate('H:i', (int)$m['created_at']) . 'Z</span></li>'; } ?></ul>
-    <?php endif; ?>
-  <?php endif; ?>
+  <?php elseif ($chat['presence']): ?>
+    <div class="chips"><?php foreach ($chat['presence'] as $p) {
+        echo '<span class="chip">' . fphunt_h($p['callsign']);
+        if (!empty($p['is_bot'])) echo ' <span class="badge">BOT</span>';
+        elseif (!empty($p['is_javelina'])) echo ' <span class="badge">Javelina</span>';
+        echo '</span>'; } ?></div>
+  <?php else: ?><p class="empty">Nobody in the Sty right now.</p><?php endif; ?>
   </div>
+  <p class="fineprint">Chat right here with the messenger dock
+  (bottom of the screen) - plain text, no Morse. The full Morse
+  chat room is one click away.</p>
   <p><a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">Join the Morse chat →</a></p>
 </section>
 </div>
@@ -285,6 +300,34 @@ Flying Pigs International QRP Club · W8PIG ·
 <a href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">Awards</a></footer>
 
 
+
+<div id="chatDock" class="chat-dock closed">
+  <button type="button" id="dockBar" class="dock-bar" aria-expanded="false">
+    <span class="dock-title">🐷 The Sty</span>
+    <span id="dockPresence" class="dock-presence"></span>
+    <span id="dockUnread" class="dock-unread" hidden></span>
+    <span id="dockToggle" class="dock-toggle" aria-hidden="true">▲</span>
+  </button>
+  <div id="dockBody" class="dock-body" hidden>
+    <div class="dock-head">
+      <span id="dockWho" class="dock-who"></span>
+      <a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>" class="dock-full">Full Morse chat →</a>
+      <button type="button" id="dockClose" class="mini" aria-label="Minimize chat">—</button>
+    </div>
+    <div id="dockMsgs" class="dock-msgs" aria-live="polite"></div>
+    <?php if ($user): ?>
+    <form id="dockForm" class="dock-form">
+      <input id="dockInput" maxlength="500" autocomplete="off"
+             placeholder="Message the Sty… (Enter to send)" aria-label="Chat message">
+      <button type="submit" class="primary">Send</button>
+    </form>
+    <?php else: ?>
+    <p class="dock-login fineprint">Log in at the top of the page to chat.
+    Reading is public; sending needs your awards/chat login.</p>
+    <?php endif; ?>
+  </div>
+</div>
+
 <div class="toast" id="toast" hidden></div>
 
 <div class="splash modal-wrap" id="huntModal" hidden><div class="splash-card modal-card">
@@ -300,7 +343,8 @@ Flying Pigs International QRP Club · W8PIG ·
     <label>Band <select name="band"><option value="">from freq</option>
       <?php foreach (fphunt_bands() as $b) echo '<option>' . $b . '</option>'; ?></select></label>
     <label>Mode <select name="mode"><option>CW</option><option>SSB</option>
-      <option>AM</option><option>Digital</option></select></label>
+      <option>AM</option><option>FT8</option><option>FT4</option>
+      <option>Digital</option></select></label>
     <label>RST sent <input name="rst_sent" value="599"></label>
     <label>RST rcvd <input name="rst_rcvd" value="599"></label>
     <label>Date UTC <input name="qso_date" type="date"></label>
@@ -321,7 +365,7 @@ Flying Pigs International QRP Club · W8PIG ·
 </div></div>
 
 <div class="splash" id="splash" hidden><div class="splash-card">
-  <div class="splash-pig" aria-hidden="true">🐷🎯</div>
+  <img class="splash-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
   <h2>Pork Hunt</h2>
   <p class="splash-tag">The Flying Pigs hunting page</p>
   <p><strong>On the air now</strong> mashes the spotting page's two
@@ -338,13 +382,15 @@ Flying Pigs International QRP Club · W8PIG ·
   <strong>Spot 'em</strong> sends them to the DX cluster so other
   piggies can hunt them too. Heard or worked someone who isn't
   listed? Use the Log / spot someone panel.</p>
-  <p>Your WAS/DX progress and who's in the Sty chat are below.
-  Spot yourself from the spotting page so other hunters can find
-  you.</p>
+  <p>Your WAS/DX progress is below, and the Sty messenger dock
+  rides along at the bottom of the screen wherever you scroll -
+  plain text chat with the piggies, no Morse. Spot yourself from
+  the spotting page so other hunters can find you.</p>
   <button type="button" class="primary splash-btn" id="splashBtn">Start hunting</button>
 </div></div>
 <script>window.FPHUNT_POLL=<?php echo (int)FPHUNT_POLL_SECONDS; ?>;
 window.FPHUNT_CSRF=<?php echo json_encode(fphunt_csrf_token()); ?>;
 window.FPHUNT_LOGGED_IN=<?php echo $user ? 'true' : 'false'; ?>;</script>
+<script src="assets/mode-filter.js"></script>
 <script src="assets/hunt.js"></script>
 </body></html>

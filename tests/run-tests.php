@@ -29,7 +29,8 @@ function test_db() {
     $pdo->exec("CREATE TABLE external_spots (id INTEGER PRIMARY KEY,
         dedupe_key TEXT, callsign TEXT, fpn INTEGER, name TEXT, state TEXT,
         source TEXT, freq_khz REAL, band TEXT, mode TEXT, spotter TEXT,
-        snr INTEGER, comment TEXT, spotted_at INTEGER, last_seen INTEGER)");
+        snr INTEGER, comment TEXT, spotted_at INTEGER, last_seen INTEGER,
+        rx_count INTEGER NOT NULL DEFAULT 0)");
     $pdo->exec("CREATE TABLE presence (callsign TEXT PRIMARY KEY, fpn INTEGER,
         session_id TEXT, joined_at INTEGER, last_seen INTEGER,
         last_active INTEGER, is_bot INTEGER, is_javelina INTEGER)");
@@ -337,6 +338,96 @@ ok($st==='test_ok' && strpos($msg,'test mode')!==false
 list($hunt3,) = fphunt_hunt_list($pdo,$user,fphunt_worked_sets($pdo,$user,2026),$now+300);
 $ky3=null; foreach($hunt3 as $r) if($r['call']==='W4PIG') $ky3=$r;
 ok($ky3 && $ky3['spotted_at'] !== null, 'spotted-by-you badge state');
+
+// ============ PSK Reporter rows + mode filters ============
+ok(fphunt_mode_class('CW') === 'CW' && fphunt_mode_class('LSB') === 'SSB'
+   && fphunt_mode_class('FT8') === 'DIGI' && fphunt_mode_class('FT4') === 'DIGI'
+   && fphunt_mode_class('PSK31') === 'DIGI' && fphunt_mode_class('RTTY') === 'DIGI'
+   && fphunt_mode_class('') === '', 'mode classification for chips');
+// FT8 piggie heard via PSK Reporter in a needed state (WV),
+// plus a cluster DIGI spot 2.5 kHz away that must merge.
+$pdo->prepare("INSERT INTO external_spots (dedupe_key,callsign,fpn,name,
+    state,source,freq_khz,band,mode,spotter,snr,comment,spotted_at,last_seen,rx_count)
+    VALUES ('p1','W8FT8',3001,'Fran','WV','psk',14075.4,'20M','FT8',
+            'K1ABC',-7,'',:t,:t,14)")
+    ->execute(array(':t'=>$now-180));
+$pdo->prepare("INSERT INTO external_spots (dedupe_key,callsign,fpn,name,
+    state,source,freq_khz,band,mode,spotter,snr,comment,spotted_at,last_seen)
+    VALUES ('p2','W8FT8',3001,'Fran','WV','cluster',14072.9,'20M','FT8/FT4',
+            'N0XYZ',NULL,'digi',:t,:t)")
+    ->execute(array(':t'=>$now-240));
+list($huntPsk,) = fphunt_hunt_list($pdo,$user,fphunt_worked_sets($pdo,$user,2026),$now);
+$ft8 = null; $ft8Count = 0;
+foreach ($huntPsk as $r) if ($r['call']==='W8FT8') { $ft8=$r; $ft8Count++; }
+ok($ft8Count === 1, 'PSK + cluster digi rows merge across watering hole');
+ok($ft8 && in_array('PSK',$ft8['sources'],true)
+   && in_array('Cluster',$ft8['sources'],true), 'PSK badge source present');
+ok($ft8 && $ft8['mode'] === 'FT8', 'specific FT8 mode wins over FT8/FT4');
+ok($ft8 && $ft8['psk_rx'] === 14 && $ft8['psk_snr'] === -7
+   && $ft8['psk_heard_by'] === 'K1ABC', 'heard-by count + best SNR carried');
+$ft8Badges = array_map(function($b){return $b[0];}, $ft8['badges']);
+ok(in_array('needed-state',$ft8Badges,true), 'FT8 piggie needed-state badge');
+ok(fphunt_map_mode('FT8') === 'Digital', 'FT8 log prefill maps to Digital');
+
+// ============ Sty messenger dock backend ============
+// Seed chat history: member, bot (presence-flagged), Javelina.
+$pdo->exec("DELETE FROM messages");
+$pdo->exec("INSERT INTO messages (fpn,callsign,body,created_at)
+    VALUES (57,'KB9BVN','CQ OINK de Brian', $now-600),
+           (616,'W0EB','bot-ish hello', $now-540),
+           (0,'W9JAV','javelina here', $now-480)");
+$pdo->exec("INSERT OR REPLACE INTO presence VALUES ('W0EB',616,'bot-sess',$now,$now,$now,1,0)");
+$hist = fphunt_chat_messages($pdo, 0);
+ok(count($hist) === 3, 'dock history fetch');
+ok($hist[0]['call']==='KB9BVN' && $hist[0]['fpn']===57
+   && !$hist[0]['is_bot'] && !$hist[0]['is_javelina'], 'member message shape');
+ok($hist[1]['is_bot'], 'bot badge from presence');
+ok($hist[2]['is_javelina'], 'javelina badge from fpn 0');
+$inc = fphunt_chat_messages($pdo, $hist[1]['id']);
+ok(count($inc) === 1 && $inc[0]['call'] === 'W9JAV', 'incremental since-id fetch');
+// Send: exact chat-app row shape (positive fpn, plain body).
+list($st,$msg) = fphunt_chat_send($pdo, $user, '  hello sty  ', $now);
+$row = $pdo->query("SELECT * FROM messages WHERE id=".(int)$msg['id'])->fetch();
+ok($st==='sent' && $row['callsign']==='AC9HP' && (int)$row['fpn']===4286
+   && $row['body']==='hello sty' && (int)$row['created_at']===$now,
+   'dock send stores chat-identical row');
+$inc2 = fphunt_chat_messages($pdo, $hist[2]['id']);
+ok(count($inc2)===1 && $inc2[0]['body']==='hello sty',
+   'sent message visible incrementally (chat page sees it too)');
+// Javelina send fpn 0; logged-out + empty + truncation.
+list($st,$msgJ) = fphunt_chat_send($pdo, $jav, 'jav says hi', $now);
+ok($st==='sent' && $msgJ['fpn']===0 && $msgJ['is_javelina'], 'javelina send');
+list($st,) = fphunt_chat_send($pdo, null, 'hi', $now);
+ok($st==='logged_out', 'logged-out cannot send');
+list($st,) = fphunt_chat_send($pdo, $user, '   ', $now);
+ok($st==='empty', 'empty message refused');
+list($st,$msgL) = fphunt_chat_send($pdo, $user, str_repeat('x',600), $now);
+ok($st==='sent' && strlen($msgL['body'])===500, '500-byte cap like chat app');
+// Presence heartbeat: hunt viewer present; live seat elsewhere
+// is not stolen; stale seat is taken over.
+ok(fphunt_chat_heartbeat($pdo,$user,true,$now,'hunt-sess'), 'heartbeat present');
+$pres = $pdo->query("SELECT * FROM presence WHERE callsign='AC9HP'")->fetch();
+ok($pres && $pres['session_id']==='hunt-sess' && (int)$pres['fpn']===4286
+   && (int)$pres['last_active']===$now, 'presence row written');
+$pdo->exec("INSERT OR REPLACE INTO presence VALUES ('KB9BVN',57,'phone-sess',$now,$now,$now,0,0)");
+$brian = array('call'=>'KB9BVN','fpn'=>57,'is_javelina'=>false,'name'=>'Brian','state'=>'IN');
+fphunt_chat_heartbeat($pdo,$brian,true,$now+10,'desktop-sess');
+$presB = $pdo->query("SELECT * FROM presence WHERE callsign='KB9BVN'")->fetch();
+ok($presB['session_id']==='phone-sess', 'live seat not stolen');
+fphunt_chat_heartbeat($pdo,$brian,true,$now+1000,'desktop-sess');
+$presB = $pdo->query("SELECT * FROM presence WHERE callsign='KB9BVN'")->fetch();
+ok($presB['session_id']==='desktop-sess', 'stale seat taken over');
+$names = array_map(function($r){return $r['callsign'];},
+    fphunt_chat_presence($pdo,$now+1000));
+ok(in_array('KB9BVN',$names,true), 'presence list fresh only');
+// Absent chat tables degrade gracefully.
+ok(fphunt_chat_messages($empty,0) === array()
+   && !fphunt_chat_available($empty), 'no messages table: dock unavailable');
+list($st,) = fphunt_chat_send($empty,$user,'hi',$now);
+ok($st==='unavailable', 'send with no chat tables: unavailable');
+ok(fphunt_chat_heartbeat($empty,$user,true,$now,'s') === false,
+   'heartbeat with no presence table: false, no crash');
+
 
 echo "\n$pass passed, $fail failed\n";
 

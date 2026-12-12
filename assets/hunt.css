@@ -170,3 +170,52 @@ form.hunt-form label.check input{width:auto}
 @media(max-width:760px){form.hunt-form{grid-template-columns:1fr 1fr}}
 @media(max-width:480px){form.hunt-form{grid-template-columns:1fr 1fr}
   .hunt-actions button.mini{display:block;margin:2px 0}}
+
+/* --- mode/band filter chips + PSK badge --- */
+.badge.src-psk{background:#f3e2f7;border-color:#d3b3e0}
+.filter-chips{margin:6px 0}
+.filter-chips:empty{display:none}
+
+/* --- Sty messenger dock (fixed, text only) --- */
+.chat-dock{position:fixed;right:16px;bottom:0;z-index:55;width:min(360px,calc(100vw - 24px));
+  background:var(--panel);border:1px solid var(--line);border-bottom:none;
+  border-radius:12px 12px 0 0;box-shadow:0 -4px 24px rgba(0,0,0,.25);
+  padding-bottom:env(safe-area-inset-bottom,0)}
+.dock-bar{display:flex;align-items:center;gap:8px;width:100%;font:inherit;
+  background:var(--accent2);color:#fff;border:none;cursor:pointer;
+  padding:10px 14px;border-radius:12px 12px 0 0;text-align:left}
+.dock-title{font-weight:bold}
+.dock-presence{font-size:.82rem;opacity:.92;flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dock-unread{background:#a33;color:#fff;border-radius:999px;
+  padding:0 8px;font-size:.8rem;font-weight:bold}
+.dock-unread[hidden]{display:none}
+.dock-body{display:flex;flex-direction:column}
+.dock-body[hidden]{display:none}
+.dock-head{display:flex;align-items:center;gap:8px;padding:6px 10px;
+  border-bottom:1px solid var(--line);font-size:.85rem}
+.dock-who{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6b6250}
+.dock-msgs{height:300px;max-height:46vh;overflow-y:auto;padding:8px 12px;
+  font-size:.92rem}
+.dock-msg{padding:4px 0;border-bottom:1px solid #f0e8d5;word-wrap:break-word}
+.dock-msg:last-child{border-bottom:none}
+.dock-msg .who{font-weight:bold;color:var(--accent)}
+.dock-msg .when{color:#6b6250;font-size:.78rem}
+.dock-form{display:flex;gap:6px;padding:8px 10px;border-top:1px solid var(--line)}
+.dock-form input{flex:1;min-width:0;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px}
+.dock-login{padding:8px 12px;margin:0}
+@media(max-width:640px){
+  .chat-dock{right:0;left:0;width:100%;border-radius:0;border-left:none;border-right:none}
+  .dock-bar{border-radius:0;padding:12px 14px}
+  .dock-msgs{height:42vh;max-height:55vh}
+}
+
+/* Club logo (Tess's farm-pig graphic, optimized SVG) */
+.banner-logo{height:42px;width:auto;border-radius:8px;flex:none}
+.splash-logo{display:block;width:min(240px,70vw);height:auto;margin:0 auto 10px;border-radius:10px}
+@media(max-width:560px){.banner-logo{height:36px}}
+
+/* Compact header: real estate belongs to the hunt list. */
+.banner{padding:8px 4px 2px;gap:10px}
+.banner h1{font-size:1.25rem}
+.banner .tagline{font-size:.88rem;margin:0}

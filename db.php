@@ -254,6 +254,7 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
                 'power' => $r['power_w'] === null ? null : (float)$r['power_w'],
                 'comment' => $r['comment'], 'sources' => array('Sty'),
                 'spotter' => '', 'snr' => null,
+                'psk_rx' => 0, 'psk_snr' => null, 'psk_heard_by' => '',
                 'age_min' => max(0, (int)round(($now - (int)$r['updated_at']) / 60)),
                 'left_min' => max(0, (int)ceil(((int)$r['expires_at'] - $now) / 60)),
                 'seen' => (int)$r['updated_at']);
@@ -267,37 +268,70 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
             WHERE last_seen >= :since ORDER BY last_seen DESC");
         $s->execute(array(':since' => $since));
         foreach ($s->fetchAll() as $r) {
-            $src = strtolower((string)$r['source']) === 'rbn' ? 'RBN' : 'Cluster';
+            $srcRaw = strtolower((string)$r['source']);
+            $src = $srcRaw === 'rbn' ? 'RBN'
+                : ($srcRaw === 'psk' ? 'PSK' : 'Cluster');
+            $isPsk = $srcRaw === 'psk';
             $rows[] = array('call' => fphunt_norm_call($r['callsign']),
                 'fpn' => (int)$r['fpn'], 'name' => $r['name'],
                 'state' => strtoupper(trim((string)$r['state'])),
                 'freq' => (float)$r['freq_khz'], 'band' => $r['band'],
                 'mode' => $r['mode'], 'power' => null,
                 'comment' => $r['comment'], 'sources' => array($src),
-                'spotter' => $r['spotter'],
-                'snr' => $r['snr'] === null ? null : (int)$r['snr'],
+                'spotter' => $isPsk ? '' : $r['spotter'],
+                'snr' => (!$isPsk && $r['snr'] !== null) ? (int)$r['snr'] : null,
+                'psk_rx' => $isPsk && isset($r['rx_count'])
+                    ? (int)$r['rx_count'] : 0,
+                'psk_snr' => ($isPsk && $r['snr'] !== null)
+                    ? (int)$r['snr'] : null,
+                'psk_heard_by' => $isPsk ? $r['spotter'] : '',
                 'age_min' => max(0, (int)round(($now - (int)$r['last_seen']) / 60)),
                 'left_min' => null, 'seen' => (int)$r['last_seen']);
         }
     } else {
-        $notes[] = 'Wild (RBN/cluster) spots unavailable (spot page not installed yet).';
+        $notes[] = 'Wild (RBN/cluster/PSK) spots unavailable (spot page not installed yet).';
     }
     // Merge same piggie within ~1 kHz (Sty + Wild = one row).
     $merged = array();
     foreach ($rows as $r) {
         $hit = null;
         foreach ($merged as $i => $m) {
-            if ($m['call'] === $r['call'] && abs($m['freq'] - $r['freq']) <= 1.0) {
+            if ($m['call'] !== $r['call']) continue;
+            $df = abs($m['freq'] - $r['freq']);
+            // Digital watering holes are ~3 kHz wide; PSK report
+            // freq includes the audio offset, so digi rows merge
+            // across the segment on the same band.
+            $digi = fphunt_mode_class($m['mode']) === 'DIGI'
+                || fphunt_mode_class($r['mode']) === 'DIGI'
+                || in_array('PSK', $r['sources'], true)
+                || in_array('PSK', $m['sources'], true);
+            if ($df <= 1.0 || ($digi && $m['band'] === $r['band'] && $df <= 4.0)) {
                 $hit = $i; break;
             }
         }
         if ($hit === null) { $merged[] = $r; continue; }
         $m = &$merged[$hit];
         $m['sources'] = array_values(array_unique(array_merge($m['sources'], $r['sources'])));
+        // Specific mode (FT8) beats generic (FT8/FT4, DIGI).
+        $generic = array('', 'FT8/FT4', 'DIGI', 'DIGITAL', 'DATA');
+        if (in_array(strtoupper($m['mode']), $generic, true)
+            && !in_array(strtoupper($r['mode']), $generic, true)) {
+            $m['mode'] = $r['mode'];
+        }
         if ($r['seen'] > $m['seen']) {
             $m['seen'] = $r['seen']; $m['age_min'] = $r['age_min'];
             $m['freq'] = $r['freq']; $m['band'] = $r['band'] ?: $m['band'];
-            $m['mode'] = $r['mode'] ?: $m['mode'];
+            if ($r['mode'] !== ''
+                && !in_array(strtoupper($r['mode']), $generic, true)) {
+                $m['mode'] = $r['mode'];
+            } elseif ($m['mode'] === '') {
+                $m['mode'] = $r['mode'];
+            }
+        }
+        if (!empty($r['psk_rx']) || $r['psk_heard_by'] !== '') {
+            $m['psk_rx'] = $r['psk_rx'];
+            $m['psk_snr'] = $r['psk_snr'];
+            $m['psk_heard_by'] = $r['psk_heard_by'];
         }
         if ($m['power'] === null) $m['power'] = $r['power'];
         if ($m['comment'] === '') $m['comment'] = $r['comment'];
@@ -400,8 +434,172 @@ function fphunt_chat_panel(PDO $pdo, $now = null) {
     }
     return $out;
 }
+// Filter-chip class for a mode: 'CW' | 'SSB' (all voice) |
+// 'DIGI' (FT8/FT4/PSK/RTTY/...) | '' (unknown, All only).
+// Mirrors assets/mode-filter.js - keep in sync.
+function fphunt_mode_class($mode) {
+    $m = strtoupper(trim((string)$mode));
+    if ($m === 'CW') return 'CW';
+    if (in_array($m, array('SSB','USB','LSB','AM','FM'), true)) return 'SSB';
+    if (in_array($m, array('FT8','FT4','FT2','PSK','PSK31','PSK63',
+        'PSK125','RTTY','DIGI','DIGITAL','DATA','JS8','JT65','JT9',
+        'MSK144','SSTV','OLIVIA','CONTESTIA','MFSK','FT8/FT4'), true)
+        || strpos($m, 'PSK') === 0) return 'DIGI';
+    return '';
+}
 function fphunt_age_text($ageMin, $leftMin) {
     if ($leftMin !== null) return $leftMin . ' min left';
     if ($ageMin <= 0) return 'just now';
     return $ageMin . ' min ago';
+}
+
+// --- Sty messenger dock (text only, no Morse) -----------------
+// Same shared tables as the chat app (/chat/): messages
+// (id, fpn POSITIVE, callsign, body, created_at) and presence
+// (callsign PK, fpn, session_id, joined_at, last_seen,
+// last_active, is_bot, is_javelina). There is no Morse flag
+// column: a typed chat message is stored as plain body text
+// and the chat page keys it in Morse for those who want that.
+// Hunt-sent messages are therefore identical rows; the hunt
+// side simply never plays Morse. Length/trim rules match the
+// chat app exactly (trim, empty refused, 500-byte cap).
+define('FPHUNT_CHAT_MAX_CHARS', 500);
+define('FPHUNT_CHAT_HISTORY', 50);
+
+function fphunt_chat_available(PDO $pdo) {
+    return fphunt_table_exists($pdo, 'messages');
+}
+// Presence list (fresh heartbeats only), chat-panel shape.
+function fphunt_chat_presence(PDO $pdo, $now = null) {
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_table_exists($pdo, 'presence')) return array();
+    try {
+        $s = $pdo->prepare("SELECT callsign,fpn,is_bot,is_javelina
+            FROM presence WHERE last_seen >= :since
+            ORDER BY is_bot ASC, callsign ASC");
+        $s->execute(array(':since' => $now - (int)FPHUNT_PRESENCE_SECONDS));
+        return $s->fetchAll();
+    } catch (Exception $e) { return array(); }
+}
+function fphunt_chat_shape($r) {
+    return array(
+        'id' => (int)$r['id'],
+        'call' => $r['callsign'],
+        'fpn' => (int)$r['fpn'],
+        'body' => $r['body'],
+        'created_at' => (int)$r['created_at'],
+        'is_bot' => !empty($r['is_bot']),
+        // fpn 0 = Javelina (or club station); presence flag wins.
+        'is_javelina' => !empty($r['is_javelina'])
+            || ((int)$r['fpn'] === 0 && $r['callsign'] !== 'W8PIG'),
+    );
+}
+// Incremental fetch: $after = 0 returns the latest history
+// page; otherwise messages with id > $after, oldest first.
+function fphunt_chat_messages(PDO $pdo, $after = 0, $limit = 200) {
+    if (!fphunt_chat_available($pdo)) return array();
+    $after = max(0, (int)$after);
+    $join = fphunt_table_exists($pdo, 'presence')
+        ? "LEFT JOIN presence p ON p.callsign = m.callsign AND p.fpn = m.fpn"
+        : "";
+    $botCol = $join !== '' ? "p.is_bot, p.is_javelina" : "0 AS is_bot, 0 AS is_javelina";
+    try {
+        if ($after === 0) {
+            $s = $pdo->prepare("SELECT m.id,m.callsign,m.fpn,m.body,
+                m.created_at,$botCol FROM messages m $join
+                ORDER BY m.id DESC LIMIT :n");
+            $s->bindValue(':n', FPHUNT_CHAT_HISTORY, PDO::PARAM_INT);
+            $s->execute();
+            $rows = array_reverse($s->fetchAll());
+        } else {
+            $s = $pdo->prepare("SELECT m.id,m.callsign,m.fpn,m.body,
+                m.created_at,$botCol FROM messages m $join
+                WHERE m.id > :a ORDER BY m.id ASC LIMIT :n");
+            $s->bindValue(':a', $after, PDO::PARAM_INT);
+            $s->bindValue(':n', max(1, min(200, (int)$limit)), PDO::PARAM_INT);
+            $s->execute();
+            $rows = $s->fetchAll();
+        }
+    } catch (Exception $e) { return array(); }
+    return array_map('fphunt_chat_shape', $rows);
+}
+// Heartbeat: a logged-in hunt viewer counts as present in the
+// Sty, with the chat app's semantics (last_seen = browser
+// open, last_active = real interaction). One seat per
+// callsign: if another live session holds the seat (e.g. the
+// chat open on their phone), hunt does NOT steal it - they
+// are already shown present via that session, and stealing
+// would boot their chat tab. Same session (same browser,
+// FPSESSION) updates in place. Returns true if present.
+function fphunt_chat_heartbeat(PDO $pdo, $user, $active = false,
+                               $now = null, $sessionId = null) {
+    if (!$user || !fphunt_table_exists($pdo, 'presence')) return false;
+    $now = $now === null ? time() : (int)$now;
+    if ($sessionId === null) {
+        if (session_status() !== PHP_SESSION_ACTIVE && !headers_sent()) {
+            fphunt_session_start();
+        }
+        $sessionId = session_id();
+    }
+    try {
+        $s = $pdo->prepare("SELECT session_id,last_seen,is_bot
+            FROM presence WHERE callsign = :c");
+        $s->execute(array(':c' => $user['call']));
+        $row = $s->fetch();
+        if ($row && (int)$row['is_bot'] === 0
+            && $row['session_id'] !== '' && $row['session_id'] !== $sessionId
+            && ($now - (int)$row['last_seen']) < 120) {
+            return true; // live seat elsewhere; don't steal it
+        }
+        $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
+        if ($row) {
+            $sql = $active
+                ? "UPDATE presence SET fpn=:f, session_id=:s,
+                     last_seen=:t, last_active=:t, is_bot=0, is_javelina=:j
+                   WHERE callsign=:c"
+                : "UPDATE presence SET fpn=:f, session_id=:s,
+                     last_seen=:t, is_bot=0, is_javelina=:j
+                   WHERE callsign=:c";
+            $pdo->prepare($sql)->execute(array(':f'=>$fpn, ':s'=>$sessionId,
+                ':t'=>$now, ':j'=>$user['is_javelina'] ? 1 : 0,
+                ':c'=>$user['call']));
+        } else {
+            $pdo->prepare("INSERT INTO presence (callsign,fpn,session_id,
+                joined_at,last_seen,last_active,is_bot,is_javelina)
+                VALUES (:c,:f,:s,:t,:t,:t,0,:j)")
+                ->execute(array(':c'=>$user['call'], ':f'=>$fpn,
+                    ':s'=>$sessionId, ':t'=>$now,
+                    ':j'=>$user['is_javelina'] ? 1 : 0));
+        }
+        return true;
+    } catch (Exception $e) { return false; }
+}
+// Send a plain-text message exactly as the chat app stores a
+// typed one. Returns [status, messageRowOrError].
+function fphunt_chat_send(PDO $pdo, $user, $body, $now = null) {
+    if (!$user) return array('logged_out', 'Log in to chat.');
+    if (!fphunt_chat_available($pdo)) {
+        return array('unavailable', 'Chat tables not found yet.');
+    }
+    $now = $now === null ? time() : (int)$now;
+    $body = trim(str_replace("\0", '', (string)$body));
+    if ($body === '') return array('empty', 'Type a message first.');
+    if (strlen($body) > FPHUNT_CHAT_MAX_CHARS) {
+        $body = substr($body, 0, FPHUNT_CHAT_MAX_CHARS);
+    }
+    $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
+    try {
+        $pdo->prepare("INSERT INTO messages (fpn,callsign,body,created_at)
+            VALUES (:f,:c,:b,:t)")
+            ->execute(array(':f'=>$fpn, ':c'=>$user['call'],
+                ':b'=>$body, ':t'=>$now));
+    } catch (Exception $e) {
+        return array('error', 'Message could not be saved.');
+    }
+    $id = (int)$pdo->lastInsertId();
+    fphunt_chat_heartbeat($pdo, $user, true, $now);
+    return array('sent', fphunt_chat_shape(array(
+        'id'=>$id, 'callsign'=>$user['call'], 'fpn'=>$fpn,
+        'body'=>$body, 'created_at'=>$now,
+        'is_bot'=>0, 'is_javelina'=>$user['is_javelina'] ? 1 : 0)));
 }

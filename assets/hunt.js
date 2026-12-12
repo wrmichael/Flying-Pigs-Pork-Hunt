@@ -1,4 +1,5 @@
-// Pork Hunt: splash + polling + real-time log / spot-'em.
+// Pork Hunt: splash + polling + real-time log / spot-'em +
+// mode/band filters + Sty messenger dock (text only, no Morse).
 (function () {
   var splash = document.getElementById('splash');
   var KEY = 'fphunt_splash_seen';
@@ -37,8 +38,8 @@
   }
   function mapMode(m) {
     m = String(m || '').toUpperCase();
-    if (['CW','SSB','AM'].indexOf(m) >= 0) return m;
-    if (['FT8','FT4','FT2','PSK','PSK31','PSK63','RTTY','DIGI','DIGITAL','JS8']
+    if (['CW','SSB','AM','FT8','FT4'].indexOf(m) >= 0) return m;
+    if (['FT2','PSK','PSK31','PSK63','RTTY','DIGI','DIGITAL','JS8']
         .indexOf(m) >= 0) return 'Digital';
     return 'CW';
   }
@@ -59,13 +60,85 @@
     if (t) t.hidden = true;
   }
 
+  // --- mode/band filters (persisted) --------------------------
+  var modeFilter = '', bandFilter = '', lastHuntData = null;
+  try {
+    modeFilter = localStorage.getItem('fphunt_filter_mode') || '';
+    bandFilter = localStorage.getItem('fphunt_filter_band') || '';
+  } catch (e) {}
+  function rowMatches(r) {
+    if (bandFilter && r.band !== bandFilter) return false;
+    if (modeFilter && !(window.FPModeFilter
+        && window.FPModeFilter.matchesMode(r.mode, modeFilter))) return false;
+    return true;
+  }
+  function renderBandChips(rows) {
+    var el = document.getElementById('bandChips');
+    if (!el) return;
+    var bands = [];
+    rows.forEach(function (r) {
+      if (r.band && bands.indexOf(r.band) < 0) bands.push(r.band);
+    });
+    if (bandFilter && bands.indexOf(bandFilter) < 0) bands.push(bandFilter);
+    var order = ['160M','80M','60M','40M','30M','20M','17M','15M','12M','10M','6M','2M'];
+    bands.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+    el.innerHTML = [''].concat(bands).map(function (b) {
+      return '<button type="button" class="chip'
+        + (b === bandFilter ? ' active' : '') + '" data-band="' + esc(b)
+        + '">' + (b || 'All bands') + '</button>';
+    }).join('');
+    el.querySelectorAll('.chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        bandFilter = chip.getAttribute('data-band') || '';
+        try { localStorage.setItem('fphunt_filter_band', bandFilter); } catch (e) {}
+        if (lastHuntData) renderHunt(lastHuntData);
+      });
+    });
+  }
+  document.querySelectorAll('#modeChips .chip').forEach(function (chip) {
+    if ((chip.getAttribute('data-mode') || '') === modeFilter) {
+      document.querySelectorAll('#modeChips .chip').forEach(function (c) {
+        c.classList.remove('active');
+      });
+      chip.classList.add('active');
+    }
+    chip.addEventListener('click', function () {
+      document.querySelectorAll('#modeChips .chip').forEach(function (c) {
+        c.classList.remove('active');
+      });
+      chip.classList.add('active');
+      modeFilter = chip.getAttribute('data-mode') || '';
+      try { localStorage.setItem('fphunt_filter_mode', modeFilter); } catch (e) {}
+      if (lastHuntData) renderHunt(lastHuntData);
+    });
+  });
+
   // --- rendering ---------------------------------------------
   function renderHunt(data) {
     var el = document.getElementById('huntList');
     if (!el) return;
+    lastHuntData = data;
+    renderBandChips(data.hunt);
+    var rows = data.hunt.filter(rowMatches);
+    var countEl = document.getElementById('huntCount');
+    if (countEl) {
+      var needed = rows.filter(function (r) { return r.score > 0; }).length;
+      var txt = rows.length + ' piggie' + (rows.length === 1 ? '' : 's');
+      if ((modeFilter || bandFilter) && rows.length !== data.hunt.length) {
+        txt += ' of ' + data.hunt.length;
+      }
+      if (data.logged_in && needed) txt += ' - ' + needed + ' worth hunting for you';
+      countEl.textContent = txt;
+    }
     if (!data.hunt.length) {
       el.innerHTML = '<p class="empty">No piggies on the air right now. '
         + 'Spot yourself and start the hunt!</p>';
+      return;
+    }
+    if (!rows.length) {
+      el.innerHTML = '<p class="empty">No piggies match that filter right now - '
+        + data.hunt.length + ' on the air in other modes/bands. '
+        + 'Tap All modes / All bands to see everyone.</p>';
       return;
     }
     var h = '<div class="table-wrap"><table class="spots hunt"><thead><tr>'
@@ -73,7 +146,7 @@
       + '<th class="num">Freq kHz</th><th>Band</th><th>Mode</th><th>Where</th>'
       + '<th>Why hunt</th><th class="num">When</th>'
       + (data.logged_in ? '<th>Hunt</th>' : '') + '</tr></thead><tbody>';
-    data.hunt.forEach(function (r) {
+    rows.forEach(function (r) {
       var cls = r.score >= 100 ? ' class="hot"' : (r.score > 0 ? ' class="warm"' : '');
       h += '<tr' + cls + '><td class="call">' + esc(r.call)
         + (r.is_you ? ' <span class="badge">you</span>' : '') + '</td>'
@@ -87,6 +160,14 @@
       if (r.spotter) h += '<span class="dim">de ' + esc(r.spotter) + '</span>';
       if (r.snr !== null && r.snr !== undefined)
         h += ' <span class="dim">' + r.snr + ' dB</span>';
+      if (r.psk_rx || r.psk_heard_by) {
+        h += '<span class="dim">heard by ' + (r.psk_rx || 1);
+        if (r.psk_snr !== null && r.psk_snr !== undefined) {
+          h += ', best ' + (r.psk_snr > 0 ? '+' : '') + r.psk_snr + ' dB';
+          if (r.psk_heard_by) h += ' (' + esc(r.psk_heard_by) + ')';
+        }
+        h += '</span>';
+      }
       h += '</td><td>';
       if (r.badges.length) {
         r.badges.forEach(function (b) {
@@ -169,30 +250,18 @@
   function renderChat(data) {
     var el = document.getElementById('chatPanel');
     if (!el || !data.chat.available) return;
-    var h = '';
-    if (data.chat.presence.length) {
-      h += '<div class="chips">';
-      data.chat.presence.forEach(function (p) {
-        h += '<span class="chip">' + esc(p.callsign);
-        if (+p.is_bot) h += ' <span class="badge">BOT</span>';
-        else if (+p.is_javelina) h += ' <span class="badge">Javelina</span>';
-        h += '</span>';
-      });
-      h += '</div>';
-    } else {
-      h += '<p class="empty">Nobody in the Sty right now.</p>';
+    if (!data.chat.presence.length) {
+      el.innerHTML = '<p class="empty">Nobody in the Sty right now.</p>';
+      return;
     }
-    if (data.chat.messages.length) {
-      h += '<ul class="chatlog">';
-      data.chat.messages.forEach(function (m) {
-        var t = new Date(m.created_at * 1000);
-        h += '<li><strong>' + esc(m.callsign) + '</strong> ' + esc(m.body)
-          + ' <span class="dim">' + ('0' + t.getUTCHours()).slice(-2) + ':'
-          + ('0' + t.getUTCMinutes()).slice(-2) + 'Z</span></li>';
-      });
-      h += '</ul>';
-    }
-    el.innerHTML = h;
+    el.innerHTML = '<div class="chips">'
+      + data.chat.presence.map(function (p) {
+          var h = '<span class="chip">' + esc(p.callsign);
+          if (+p.is_bot) h += ' <span class="badge">BOT</span>';
+          else if (+p.is_javelina) h += ' <span class="badge">Javelina</span>';
+          return h + '</span>';
+        }).join('')
+      + '</div>';
   }
   function applyState(data) {
     if (!data || data.hunt === undefined) return;
@@ -391,6 +460,151 @@
   }
   var secs = window.FPHUNT_POLL || 30;
   setInterval(poll, secs * 1000);
+
+
+  // --- Sty messenger dock (text only, no Morse) --------------
+  // Fixed dock over the shared chat tables: messages sent here
+  // appear in /chat/ and vice versa. Incremental polling
+  // (since-id): ~5s open, ~20s closed (unread badge only).
+  var dock = document.getElementById('chatDock');
+  if (dock) {
+    var dockBar = document.getElementById('dockBar');
+    var dockBody = document.getElementById('dockBody');
+    var dockMsgs = document.getElementById('dockMsgs');
+    var dockUnreadEl = document.getElementById('dockUnread');
+    var dockPresenceEl = document.getElementById('dockPresence');
+    var dockWhoEl = document.getElementById('dockWho');
+    var dockOpen = false;
+    try { dockOpen = localStorage.getItem('fphunt_dock_open') === '1'; } catch (e) {}
+    var dockLastId = 0, dockUnread = 0, dockLoaded = false;
+    var dockTimer = null, dockActive = false;
+    function dockAtBottom() {
+      return dockMsgs.scrollHeight - dockMsgs.scrollTop
+        - dockMsgs.clientHeight < 40;
+    }
+    function dockScrollBottom() { dockMsgs.scrollTop = dockMsgs.scrollHeight; }
+    function dockBadge() {
+      dockUnreadEl.hidden = dockUnread === 0;
+      dockUnreadEl.textContent = dockUnread > 99 ? '99+' : dockUnread;
+    }
+    function dockSetOpen(open, focus) {
+      dockOpen = open;
+      dock.classList.toggle('closed', !open);
+      dockBody.hidden = !open;
+      dockBar.setAttribute('aria-expanded', open ? 'true' : 'false');
+      document.getElementById('dockToggle').textContent = open ? '▼' : '▲';
+      try { localStorage.setItem('fphunt_dock_open', open ? '1' : '0'); } catch (e) {}
+      if (open) {
+        dockUnread = 0; dockBadge();
+        dockScrollBottom();
+        var input = document.getElementById('dockInput');
+        if (focus && input) input.focus();
+      }
+      dockSchedule();
+    }
+    function dockPresenceText(presence) {
+      var names = (presence || []).map(function (p) { return p.callsign; });
+      dockPresenceEl.textContent = names.length
+        ? names.length + ' here' : 'quiet right now';
+      dockWhoEl.textContent = names.length
+        ? 'In the Sty: ' + names.join(', ') : 'Nobody in the Sty yet';
+      dockWhoEl.title = dockWhoEl.textContent;
+    }
+    function dockAppend(msgs, initial) {
+      if (!msgs.length) {
+        if (initial && !dockLoaded) {
+          dockMsgs.innerHTML = '<p class="empty">No messages yet - say oink!</p>';
+        }
+        return;
+      }
+      if (!dockLoaded) dockMsgs.innerHTML = '';
+      var stick = initial || (dockOpen && dockAtBottom());
+      var fresh = 0;
+      msgs.forEach(function (m) {
+        if (m.id <= dockLastId && dockLoaded) return;
+        dockLastId = Math.max(dockLastId, m.id);
+        fresh++;
+        var t = new Date(m.created_at * 1000);
+        var when = ('0' + t.getUTCHours()).slice(-2) + ':'
+          + ('0' + t.getUTCMinutes()).slice(-2) + 'Z';
+        var badges = '';
+        if (m.is_bot) badges = ' <span class="badge">BOT</span>';
+        else if (m.is_javelina) badges = ' <span class="badge">Javelina</span>';
+        else if (m.fpn > 0) badges = ' <span class="dim">FP-' + m.fpn + '</span>';
+        var div = document.createElement('div');
+        div.className = 'dock-msg';
+        div.innerHTML = '<span class="who">' + esc(m.call) + '</span>' + badges
+          + ' <span class="when">' + when + '</span><br>' + esc(m.body);
+        dockMsgs.appendChild(div);
+      });
+      dockLoaded = true;
+      if (stick) {
+        dockScrollBottom();
+        if (dockOpen) { dockUnread = 0; dockBadge(); }
+      } else if (fresh && !initial) {
+        dockUnread += fresh; dockBadge();
+      }
+    }
+    function dockPoll() {
+      post({action: 'chat_poll', after: dockLastId,
+            active: dockActive ? '1' : ''})
+        .then(function (data) {
+          dockActive = false;
+          if (!data.ok) return;
+          if (!data.available) {
+            dockMsgs.innerHTML = '<p class="empty">Chat tables not found yet.</p>';
+            dockPresenceEl.textContent = 'unavailable';
+            dockLoaded = true;
+            return;
+          }
+          dockPresenceText(data.presence);
+          dockAppend(data.messages || [], dockLastId === 0);
+        })
+        .catch(function () { /* keep last render */ })
+        .then(dockSchedule);
+    }
+    function dockSchedule() {
+      if (dockTimer) clearTimeout(dockTimer);
+      var delay = document.hidden ? 30000 : (dockOpen ? 5000 : 20000);
+      dockTimer = setTimeout(dockPoll, delay);
+    }
+    dockBar.addEventListener('click', function () { dockSetOpen(!dockOpen, true); });
+    document.getElementById('dockClose').addEventListener('click', function () {
+      dockSetOpen(false, false);
+    });
+    dockMsgs.addEventListener('scroll', function () {
+      if (dockOpen && dockAtBottom() && dockUnread) {
+        dockUnread = 0; dockBadge();
+      }
+    });
+    dock.addEventListener('pointerdown', function () { dockActive = true; });
+    var dockForm = document.getElementById('dockForm');
+    if (dockForm) {
+      dockForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var input = document.getElementById('dockInput');
+        var body = input.value.trim();
+        if (!body) return;
+        input.value = '';
+        dockActive = true;
+        post({action: 'chat_send', body: body}).then(function (data) {
+          if (data.ok && data.message) {
+            dockAppend([data.message], false);
+            dockScrollBottom();
+          } else {
+            input.value = body;
+            showToast(esc(data.error || 'Message not sent.'));
+          }
+          dockPoll();
+        }).catch(function () {
+          input.value = body;
+          showToast('Network hiccup - message not sent.');
+        });
+      });
+    }
+    dockSetOpen(dockOpen, false);
+    dockPoll();
+  }
 
   // Exposed for sample-screen rendering / debugging.
   window.FPHUNT = {openModal: openModal, showToast: showToast,

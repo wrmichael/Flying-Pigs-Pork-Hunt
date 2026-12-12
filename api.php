@@ -1,7 +1,10 @@
 <?php
 // Pork Hunt JSON endpoint.
 // GET: hunt list + chat + progress + recent hunt logs.
-// POST (CSRF + login): action=log|undo|spot|logspot|lookup
+// POST (CSRF): action=log|undo|spot|logspot|lookup (login),
+//   chat_poll - Sty messenger dock incremental fetch + presence
+//               heartbeat (read-only when logged out)
+//   chat_send - send a plain-text Sty message (login)
 //   log     - quick-log a QSO into the shared awards qsos log
 //   undo    - delete a hunt-logged QSO (owner-checked)
 //   spot    - "Spot 'em" cluster relay only, no log entry
@@ -34,11 +37,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         echo json_encode(array('ok'=>false,'status'=>'csrf',
             'error'=>'Form expired - refresh and try again.')); exit;
     }
+    $action = fphunt_post('action');
+    if ($action === 'chat_poll') {
+        $now = time();
+        if ($user) fphunt_chat_heartbeat($pdo, $user,
+            !empty($_POST['active']), $now);
+        $msgs = fphunt_chat_messages($pdo, (int)fphunt_post('after'));
+        $lastId = (int)fphunt_post('after');
+        foreach ($msgs as $m) $lastId = max($lastId, $m['id']);
+        echo json_encode(array('ok'=>true,
+            'available'=>fphunt_chat_available($pdo),
+            'logged_in'=>(bool)$user,
+            'messages'=>$msgs, 'last_id'=>$lastId,
+            'presence'=>fphunt_chat_presence($pdo, $now)));
+        exit;
+    }
+    if ($action === 'chat_send') {
+        list($status, $payload) = fphunt_chat_send($pdo, $user,
+            fphunt_post('body'));
+        echo json_encode(array(
+            'ok'=>($status === 'sent'), 'status'=>$status,
+            'message'=>($status === 'sent' ? $payload : null),
+            'error'=>($status === 'sent' ? null : $payload),
+            'presence'=>fphunt_chat_presence($pdo)));
+        exit;
+    }
     if (!$user) {
         echo json_encode(array('ok'=>false,'status'=>'logged_out',
             'error'=>'Log in first.')); exit;
     }
-    $action = fphunt_post('action');
     $now = time();
     if ($action === 'lookup') {
         echo json_encode(array('ok'=>true,
