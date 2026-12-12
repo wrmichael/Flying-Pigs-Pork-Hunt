@@ -1,0 +1,535 @@
+<?php
+// ============================================================
+// Pork Hunt real-time logging + "Spot 'em" cluster relay.
+//
+// Logging writes to the shared awards log (qsos) with
+// validation mirroring awards v4.8.0 exactly (fpwas_validate_qso
+// / fpwas_validate_dx_qso / fpwas_insert_qso in the awards app),
+// so a hunt-logged QSO is indistinguishable from an
+// awards-logged one: owner_fpn negative (Javelina 0), fp stored
+// negative, band required / freq optional kHz, RST rules incl.
+// Digital dB -> 599, DC counts as MD, US/Canada country dropped
+// on a WAS row, countable SPC = WAS row, country-only = DX row,
+// neither = invalid. There is NO power column in qsos; power
+// from the spot rides in the comment when present.
+//
+// Spotting reuses the spotting page's relay design/config
+// (telnet DX command, spotter W8PIG, disabled + test mode by
+// default, per-member 10-min rate limit, comment sanitised
+// against telnet injection). Config constants are mirrored in
+// config.php and auto-read from ../spot/config.local.php when
+// present. Spotting another station is normal cluster
+// etiquette; the form still asks the member to affirm they
+// actually heard/worked the station.
+//
+// Hunt creates two small tables of its own, lazily on first
+// write only (page views stay read-only):
+//   hunt_logs  - which qsos rows were logged from Pork Hunt
+//                (recent list, undo, "Worked just now" badge)
+//   hunt_spots - spot-'em relay log (rate limit, badge)
+// ============================================================
+require_once __DIR__ . '/db.php';
+
+function fphunt_owner_fpn($user) {
+    return $user['is_javelina'] ? 0 : -abs((int)$user['fpn']);
+}
+function fphunt_bands() {
+    return array('160M','80M','60M','40M','30M','20M','17M','15M','12M','10M','6M');
+}
+function fphunt_band_edges() {
+    return array('160M'=>array(1800,2000),'80M'=>array(3500,4000),
+        '60M'=>array(5330,5405),'40M'=>array(7000,7300),
+        '30M'=>array(10100,10150),'20M'=>array(14000,14350),
+        '17M'=>array(18068,18168),'15M'=>array(21000,21450),
+        '12M'=>array(24890,24990),'10M'=>array(28000,29700),
+        '6M'=>array(50000,54000));
+}
+function fphunt_normalise_band($raw) {
+    $b = preg_replace('/\s+/', '', strtoupper(trim((string)$raw)));
+    if (preg_match('/^(\d+)M?$/', $b, $m)) $b = $m[1] . 'M';
+    return in_array($b, fphunt_bands(), true) ? $b : '';
+}
+function fphunt_band_from_khz($khz) {
+    if (!is_numeric($khz)) return '';
+    $f = (float)$khz;
+    foreach (fphunt_band_edges() as $band => $e) {
+        if ($f >= $e[0] && $f <= $e[1]) return $band;
+    }
+    return '';
+}
+// Hunt/spot modes (CW, SSB, FT8...) -> awards modes.
+function fphunt_map_mode($mode) {
+    $m = strtoupper(trim((string)$mode));
+    if ($m === 'CW' || $m === 'SSB' || $m === 'AM') return $m;
+    if (in_array($m, array('DIGITAL','DIGI','FT8','FT4','FT2','PSK','PSK31',
+        'PSK63','RTTY','JS8','JT65','JT9','MSK144','SSTV'), true)) return 'Digital';
+    return $m === '' ? '' : ucfirst(strtolower($m));
+}
+function fphunt_valid_callsign($call) {
+    return (bool)preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,3}(\/[A-Z0-9]{1,4})?$/', $call);
+}
+// Mirror of awards fpwas_parse_fp: returns negative digit
+// string, '0' for zero (validator rejects), '' when blank.
+function fphunt_parse_fp($raw) {
+    $s = strtoupper(trim((string)$raw));
+    $s = preg_replace('/^FP\s*#?\s*/', '', $s);
+    $s = preg_replace('/^-\s*/', '', $s);
+    $n = preg_replace('/\D/', '', $s);
+    if ($n === '') return '';
+    $n = (int)$n;
+    return $n === 0 ? '0' : '-' . $n;
+}
+function fphunt_countable_spc($spc) {
+    $spc = strtoupper(trim((string)$spc));
+    if ($spc === 'DC') $spc = 'MD';
+    return in_array($spc, fphunt_us_states(), true);
+}
+
+// Unified validation mirroring awards: countable SPC -> WAS
+// row (fpwas_validate_qso), else country -> DX row
+// (fpwas_validate_dx_qso), else invalid. Returns [$clean,$errs,$kind].
+function fphunt_validate_qso($in) {
+    $errs = array(); $c = array();
+    $modes = array('CW','SSB','AM','Digital');
+    $c['callsign'] = fphunt_norm_call(isset($in['callsign']) ? $in['callsign'] : '');
+    if ($c['callsign'] === '' || !fphunt_valid_callsign($c['callsign']))
+        $errs[] = 'Callsign does not look like a valid callsign.';
+    $c['qso_date'] = trim(isset($in['qso_date']) ? $in['qso_date'] : '');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $c['qso_date'])) {
+        $errs[] = 'Date must be YYYY-MM-DD.';
+    } else {
+        list($y,$m,$d) = explode('-', $c['qso_date']);
+        if (!checkdate((int)$m,(int)$d,(int)$y))
+            $errs[] = 'Date is not a real calendar date.';
+        elseif ($c['qso_date'] > gmdate('Y-m-d'))
+            $errs[] = 'Date cannot be in the future.';
+    }
+    $c['utc'] = preg_replace('/\D/', '', isset($in['utc']) ? $in['utc'] : '');
+    if (!preg_match('/^\d{4}$/', $c['utc'])
+        || (int)substr($c['utc'],0,2) > 23 || (int)substr($c['utc'],2,2) > 59)
+        $errs[] = 'UTC must be a 4-digit time, 0000-2359.';
+    $modeRaw = strtoupper(trim(isset($in['mode']) ? $in['mode'] : ''));
+    $isDigital = ($modeRaw === 'DIGITAL' || fphunt_map_mode($modeRaw) === 'Digital');
+    foreach (array('rst_sent','rst_rcvd') as $f) {
+        $raw = trim(isset($in[$f]) ? $in[$f] : '');
+        if ($raw === '') $raw = '599';
+        if ($isDigital && preg_match('/^[+-]?\d{1,2}$/', $raw)) {
+            $c[$f] = '599'; continue;
+        }
+        $c[$f] = preg_replace('/\D/', '', $raw);
+        if (!preg_match('/^[1-5][1-9][1-9]$/', $c[$f]))
+            $errs[] = ($f === 'rst_sent' ? 'Sent RST' : 'Rcvd RST')
+                . ' must be 3 digits, e.g. 599.';
+    }
+    $c['khz'] = trim(isset($in['khz']) ? $in['khz'] : '');
+    $khzBad = false;
+    if ($c['khz'] !== '' && (!is_numeric($c['khz'])
+        || (float)$c['khz'] < 1000 || (float)$c['khz'] > 60000)) {
+        $errs[] = 'Frequency must be between 1000 and 60000 kHz, or left blank.';
+        $khzBad = true;
+    }
+    $c['band'] = fphunt_normalise_band(isset($in['band']) ? $in['band'] : '');
+    if ($c['band'] === '' && !$khzBad) $c['band'] = fphunt_band_from_khz($c['khz']);
+    if ($c['band'] === '' && !$khzBad) {
+        $errs[] = $c['khz'] !== ''
+            ? 'Frequency is outside the recognised bands (160m-6m) - pick the band instead.'
+            : 'Band is required - pick a band (160M, 80M, 40M, 20M, ...) or enter a frequency the band can be worked out from.';
+    }
+    $c['mode'] = fphunt_map_mode(isset($in['mode']) ? $in['mode'] : '');
+    if (!in_array($c['mode'], $modes, true))
+        $errs[] = 'Mode must be CW, SSB, AM or Digital.';
+    $c['name'] = strtoupper(trim(isset($in['name']) ? $in['name'] : ''));
+    if (strlen($c['name']) > 30) $errs[] = 'Name is too long.';
+    // Location classification, exactly as awards import does.
+    $spcRaw = strtoupper(trim(isset($in['spc']) ? $in['spc'] : ''));
+    $country = trim(isset($in['country']) ? $in['country'] : '');
+    if (fphunt_countable_spc($spcRaw)) {
+        $kind = 'was';
+        $c['spc'] = $spcRaw; // DC stored as DC, counts as MD (awards)
+        $c['country'] = $country;
+        if (empty($errs) && fphunt_is_us_canada($c['country'])) $c['country'] = '';
+    } elseif ($country !== '') {
+        $kind = 'dx';
+        $c['spc'] = '';
+        $c['country'] = $country;
+        if (strlen($c['country']) > 60) $errs[] = 'Country is too long.';
+    } else {
+        $kind = '';
+        $c['spc'] = $spcRaw; $c['country'] = '';
+        $errs[] = 'No usable state or country - a QSO needs a STATE (WAS) or a COUNTRY (DX).';
+    }
+    $c['fp'] = fphunt_parse_fp(isset($in['fp']) ? $in['fp'] : '');
+    if ($c['fp'] !== '' && (abs((int)$c['fp']) < 1 || abs((int)$c['fp']) > 99999))
+        $errs[] = 'FP# must be between 1 and 99999, or left blank.';
+    $c['comment'] = trim(isset($in['comment']) ? $in['comment'] : '');
+    if (strlen($c['comment']) > 200) $errs[] = 'Comment is too long.';
+    $c['confirmed'] = !empty($in['confirmed']) ? 1 : 0;
+    return array($c, $errs, $kind);
+}
+
+function fphunt_ensure_hunt_tables(PDO $pdo) {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS hunt_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        qso_id INTEGER NOT NULL,
+        owner_call TEXT NOT NULL, owner_fpn INTEGER NOT NULL,
+        callsign TEXT NOT NULL, created_at INTEGER NOT NULL)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS hunt_spots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor_call TEXT NOT NULL, actor_fpn INTEGER NOT NULL,
+        callsign TEXT NOT NULL, freq_khz REAL NOT NULL,
+        mode TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+        command TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)");
+}
+
+// What did this QSO count toward? Compare worked sets.
+function fphunt_counts_message($before, $after, $c, $kind) {
+    $parts = array();
+    $p = fphunt_progress($after);
+    foreach (array_keys($after['states']) as $st) {
+        if (!isset($before['states'][$st]))
+            $parts[] = $st . ' counts toward WAS (' . $p['was'] . '/50)';
+    }
+    foreach (array_keys($after['states_year']) as $st) {
+        if (!isset($before['states_year'][$st])
+            && !in_array($st . ' counts toward WAS (' . $p['was'] . '/50)', $parts, true))
+            $parts[] = $st . ' counts toward WAS-' . $after['year']
+                . ' (' . $p['was_year'] . '/50)';
+        elseif (!isset($before['states_year'][$st]))
+            $parts[count($parts)-1] .= ' + WAS-' . $after['year'];
+    }
+    foreach ($after['countries'] as $k => $name) {
+        if (!isset($before['countries'][$k]))
+            $parts[] = $name . ' counts toward DX (' . $p['dx'] . ' countries)';
+    }
+    if (!$parts) {
+        $parts[] = $kind === 'dx'
+            ? 'Logged to your DX log (' . $p['dx'] . ' countries)'
+            : 'Logged - WAS ' . $p['was'] . '/50, WAS-' . $after['year']
+              . ' ' . $p['was_year'] . '/50';
+    }
+    return implode('; ', $parts) . '.';
+}
+
+// Log one QSO. Returns [status, payload]:
+//  logged | dupe_exact | confirm_same_day | invalid |
+//  logged_out | no_log_table | own_call
+// Exact dupe (owner/call/date/utc, awards import rule) blocks.
+// Same piggie+band+day at a different time asks to confirm
+// (second QSOs happen - different mode, sprint, etc.).
+function fphunt_log_qso(PDO $pdo, $user, $in, $now = null, $confirmSameDay = false) {
+    $now = $now === null ? time() : (int)$now;
+    if (!$user) return array('logged_out', array('error' => 'Log in to log QSOs.'));
+    if (!fphunt_table_exists($pdo, 'qsos'))
+        return array('no_log_table', array('error' =>
+            'Awards log (qsos) not found - Pork Hunt is read-only until awards is installed.'));
+    list($c, $errs, $kind) = fphunt_validate_qso($in);
+    if ($c['callsign'] === $user['call'])
+        return array('own_call', array('error' => 'That is your own callsign - no logging yourself, piggie.'));
+    if ($errs) return array('invalid', array('errors' => $errs));
+    $ownerFpn = fphunt_owner_fpn($user);
+    $dup = $pdo->prepare("SELECT id FROM qsos WHERE owner_call=:oc
+        AND owner_fpn=:of AND callsign=:call AND qso_date=:d AND utc=:u LIMIT 1");
+    $dup->execute(array(':oc'=>$user['call'],':of'=>$ownerFpn,
+        ':call'=>$c['callsign'],':d'=>$c['qso_date'],':u'=>$c['utc']));
+    if ($dup->fetch())
+        return array('dupe_exact', array('error' =>
+            $c['callsign'] . ' ' . $c['qso_date'] . ' ' . $c['utc']
+            . 'Z is already in your log (exact duplicate).'));
+    if (!$confirmSameDay) {
+        $same = $pdo->prepare("SELECT id,utc,mode FROM qsos WHERE owner_call=:oc
+            AND owner_fpn=:of AND callsign=:call AND qso_date=:d AND band=:b LIMIT 1");
+        $same->execute(array(':oc'=>$user['call'],':of'=>$ownerFpn,
+            ':call'=>$c['callsign'],':d'=>$c['qso_date'],':b'=>$c['band']));
+        $row = $same->fetch();
+        if ($row)
+            return array('confirm_same_day', array('error' =>
+                'You already logged ' . $c['callsign'] . ' on ' . $c['band']
+                . ' today (' . $row['utc'] . 'Z ' . $row['mode']
+                . '). Log another QSO with them?'));
+    }
+    $before = fphunt_worked_sets($pdo, $user);
+    $stmt = $pdo->prepare(
+        "INSERT INTO qsos (owner_call, owner_fpn, callsign, qso_date, utc,
+            rst_sent, rst_rcvd, khz, band, mode, name, spc, country, fp,
+            comment, confirmed, created_at, updated_at)
+         VALUES (:oc,:of,:call,:d,:u,:rs,:rr,:khz,:band,:mode,:name,:spc,
+            :country,:fp,:com,:conf,:now,:now)");
+    $stmt->execute(array(':oc'=>$user['call'],':of'=>$ownerFpn,
+        ':call'=>$c['callsign'],':d'=>$c['qso_date'],':u'=>$c['utc'],
+        ':rs'=>$c['rst_sent'],':rr'=>$c['rst_rcvd'],':khz'=>$c['khz'],
+        ':band'=>$c['band'],':mode'=>$c['mode'],':name'=>$c['name'],
+        ':spc'=>$c['spc'],':country'=>$c['country'],':fp'=>$c['fp'],
+        ':com'=>$c['comment'],':conf'=>$c['confirmed'],':now'=>$now));
+    $id = (int)$pdo->lastInsertId();
+    try {
+        fphunt_ensure_hunt_tables($pdo);
+        $pdo->prepare("INSERT INTO hunt_logs (qso_id,owner_call,owner_fpn,callsign,created_at)
+            VALUES (:q,:oc,:of,:call,:now)")
+            ->execute(array(':q'=>$id,':oc'=>$user['call'],':of'=>$ownerFpn,
+                ':call'=>$c['callsign'],':now'=>$now));
+    } catch (Exception $e) { /* QSO logged; recent list just won't show it */ }
+    $after = fphunt_worked_sets($pdo, $user);
+    return array('logged', array('qso_id' => $id, 'kind' => $kind,
+        'callsign' => $c['callsign'],
+        'message' => 'Worked ' . $c['callsign'] . '! '
+            . fphunt_counts_message($before, $after, $c, $kind)));
+}
+
+// Undo a hunt-logged QSO (owner-checked; only rows logged
+// from Pork Hunt, so undo can't delete awards-entered QSOs).
+function fphunt_undo_log(PDO $pdo, $user, $qsoId) {
+    if (!$user) return array('logged_out', array('error' => 'Log in first.'));
+    if (!fphunt_table_exists($pdo, 'qsos') || !fphunt_table_exists($pdo, 'hunt_logs'))
+        return array('not_found', array('error' => 'That hunt log entry was not found.'));
+    $ownerFpn = fphunt_owner_fpn($user);
+    $s = $pdo->prepare("SELECT q.callsign FROM hunt_logs h
+        JOIN qsos q ON q.id=h.qso_id
+        WHERE h.qso_id=:q AND h.owner_call=:oc AND h.owner_fpn=:of
+          AND q.owner_call=:oc AND q.owner_fpn=:of");
+    $s->execute(array(':q'=>(int)$qsoId,':oc'=>$user['call'],':of'=>$ownerFpn));
+    $row = $s->fetch();
+    if (!$row) return array('not_found', array('error' =>
+        'That entry is not one of your hunt logs - nothing deleted.'));
+    $pdo->prepare("DELETE FROM qsos WHERE id=:q AND owner_call=:oc AND owner_fpn=:of")
+        ->execute(array(':q'=>(int)$qsoId,':oc'=>$user['call'],':of'=>$ownerFpn));
+    $pdo->prepare("DELETE FROM hunt_logs WHERE qso_id=:q")
+        ->execute(array(':q'=>(int)$qsoId));
+    return array('undone', array('message' =>
+        'Removed the ' . $row['callsign'] . ' QSO from your log.'));
+}
+
+// Today's hunt-logged QSOs (UTC day), newest first.
+function fphunt_recent_hunt_logs(PDO $pdo, $user, $now = null) {
+    $now = $now === null ? time() : (int)$now;
+    if (!$user || !fphunt_table_exists($pdo, 'hunt_logs')
+        || !fphunt_table_exists($pdo, 'qsos')) return array();
+    $since = strtotime(gmdate('Y-m-d', $now) . ' 00:00:00 UTC');
+    $s = $pdo->prepare("SELECT q.id,q.callsign,q.qso_date,q.utc,q.band,q.mode,
+            q.spc,q.country,q.fp,h.created_at
+        FROM hunt_logs h JOIN qsos q ON q.id=h.qso_id
+        WHERE h.owner_call=:oc AND h.owner_fpn=:of AND h.created_at>=:since
+        ORDER BY h.created_at DESC, h.id DESC LIMIT 20");
+    $s->execute(array(':oc'=>$user['call'],':of'=>fphunt_owner_fpn($user),
+        ':since'=>$since));
+    return $s->fetchAll();
+}
+
+// Roster lookup for manual entry prefill. Living members only;
+// returns list (a reissued call can have two living rows).
+function fphunt_roster_lookup(PDO $pdo, $call) {
+    $call = fphunt_norm_call($call);
+    if (!fphunt_valid_callsign($call) || !fphunt_table_exists($pdo, 'members'))
+        return array();
+    try {
+        $s = $pdo->prepare("SELECT fpn,callsign,firstname,state FROM members
+            WHERE callsign=:c AND is_sk=0 ORDER BY fpn ASC LIMIT 5");
+        $s->execute(array(':c' => $call));
+        $out = array();
+        foreach ($s->fetchAll() as $r) {
+            $state = strtoupper(trim((string)$r['state']));
+            $country = '';
+            if (!fphunt_countable_spc($state) && strlen($state) > 2)
+                $country = ucwords(strtolower($state));
+            if ($country === '') $country = fphunt_qrz_country($pdo, $call);
+            $out[] = array('call'=>$r['callsign'],'fpn'=>(int)$r['fpn'],
+                'name'=>$r['firstname'],
+                'state'=>fphunt_countable_spc($state) ? $state : '',
+                'country'=>$country);
+        }
+        return $out;
+    } catch (Exception $e) { return array(); }
+}
+
+// --- "Spot 'em" cluster relay (mirrors spot page) -------------
+// Strip anything that could break out of a telnet line -
+// identical to fpspot_sanitise_comment in the spot app.
+function fphunt_sanitise_comment($s, $max = 80) {
+    $s = preg_replace('/[\x00-\x1F\x7F]/', ' ', (string)$s);
+    $s = str_replace(array('<','>','`'), '', $s);
+    $s = preg_replace('/\s+/', ' ', trim($s));
+    if (strlen($s) > $max) $s = rtrim(substr($s, 0, $max));
+    return $s;
+}
+// Default cluster comment, e.g. "FP 2041 QRP CW KY" (~30 chars).
+function fphunt_spot_comment($spot) {
+    if (isset($spot['comment']) && trim((string)$spot['comment']) !== '')
+        return substr(fphunt_sanitise_comment($spot['comment'], 60), 0, 30);
+    $parts = array();
+    if (!empty($spot['fpn']) && (int)$spot['fpn'] > 0) $parts[] = 'FP ' . (int)$spot['fpn'];
+    $parts[] = 'QRP';
+    if (!empty($spot['mode'])) $parts[] = strtoupper(trim((string)$spot['mode']));
+    if (!empty($spot['state'])) $parts[] = strtoupper(trim((string)$spot['state']));
+    elseif (!empty($spot['country'])) $parts[] = trim((string)$spot['country']);
+    return substr(fphunt_sanitise_comment(implode(' ', $parts), 60), 0, 30);
+}
+function fphunt_spot_command($spot) {
+    return 'DX ' . number_format((float)$spot['freq_khz'], 1, '.', '')
+        . ' ' . fphunt_norm_call($spot['callsign'])
+        . ' ' . fphunt_spot_comment($spot);
+}
+function fphunt_cluster_cfg($override = null) {
+    $cfg = array('enabled'=>(bool)FPHUNT_CLUSTER_ENABLED,
+        'host'=>trim((string)FPHUNT_CLUSTER_HOST),
+        'port'=>(int)FPHUNT_CLUSTER_PORT,
+        'call'=>fphunt_norm_call(FPHUNT_CLUSTER_CALL),
+        'password'=>(string)FPHUNT_CLUSTER_PASSWORD,
+        'test_mode'=>(bool)FPHUNT_CLUSTER_TEST_MODE,
+        'min_interval'=>(int)FPHUNT_CLUSTER_MIN_INTERVAL_MIN,
+        'connect_timeout'=>(int)FPHUNT_CLUSTER_CONNECT_TIMEOUT,
+        'read_timeout'=>(int)FPHUNT_CLUSTER_READ_TIMEOUT);
+    if (is_array($override)) $cfg = array_merge($cfg, $override);
+    return $cfg;
+}
+function fphunt_spot_log(PDO $pdo, $user, $spot, $status, $detail, $command, $now) {
+    try {
+        fphunt_ensure_hunt_tables($pdo);
+        $pdo->prepare("INSERT INTO hunt_spots (actor_call,actor_fpn,callsign,
+                freq_khz,mode,comment,status,detail,command,created_at)
+            VALUES (:ac,:af,:call,:fq,:mode,:com,:st,:d,:cmd,:now)")
+            ->execute(array(':ac'=>$user['call'],':af'=>fphunt_owner_fpn($user),
+                ':call'=>fphunt_norm_call($spot['callsign']),
+                ':fq'=>(float)$spot['freq_khz'],
+                ':mode'=>isset($spot['mode']) ? $spot['mode'] : '',
+                ':com'=>fphunt_spot_comment($spot), ':st'=>$status,
+                ':d'=>substr((string)$detail,0,300),
+                ':cmd'=>substr((string)$command,0,200), ':now'=>$now));
+    } catch (Exception $e) { /* relay result still reported */ }
+    // Also mirror into the spot page's relay log (if installed)
+    // so its admin view sees hunt spots too.
+    if (fphunt_table_exists($pdo, 'spot_relay_log')) {
+        try {
+            $pdo->prepare("INSERT INTO spot_relay_log
+                (spot_id,callsign,status,detail,command,created_at)
+                VALUES (NULL,:c,:st,:d,:cmd,:now)")
+                ->execute(array(':c'=>fphunt_norm_call($spot['callsign']),
+                    ':st'=>$status,
+                    ':d'=>substr('Pork Hunt spot by ' . $user['call'] . ': '
+                        . (string)$detail, 0, 300),
+                    ':cmd'=>substr((string)$command,0,200), ':now'=>$now));
+        } catch (Exception $e) { /* non-fatal */ }
+    }
+}
+function fphunt_cluster_read_until($sock, $needle, $deadline) {
+    $buf = '';
+    while (microtime(true) < $deadline) {
+        $chunk = @fread($sock, 2048);
+        if ($chunk === false || $chunk === '') {
+            if (feof($sock)) break;
+            usleep(50000); continue;
+        }
+        $buf .= $chunk;
+        if ($needle !== '' && stripos($buf, $needle) !== false) break;
+        if (strlen($buf) > 8192) break;
+    }
+    return $buf;
+}
+// Spot another station. $spot: callsign, freq_khz, mode, fpn,
+// state, country, comment, heard (etiquette affirmation).
+// Returns [status, message]: sent|test_ok|disabled|
+// rate_limited|failed|invalid|logged_out|own_call.
+// Never throws; no real node is contacted unless configured.
+function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null) {
+    $now = $now === null ? time() : (int)$now;
+    if (!$user) return array('logged_out', 'Log in to spot piggies.');
+    $call = fphunt_norm_call(isset($spot['callsign']) ? $spot['callsign'] : '');
+    if (!fphunt_valid_callsign($call))
+        return array('invalid', 'Callsign does not look like a valid callsign.');
+    if ($call === $user['call'])
+        return array('own_call', 'That is you - spot yourself from the spotting page instead.');
+    $freq = isset($spot['freq_khz']) ? (float)$spot['freq_khz'] : 0;
+    if ($freq < 1000 || $freq > 148000)
+        return array('invalid', 'Frequency must be in kHz (e.g. 7060).');
+    if (empty($spot['heard']))
+        return array('invalid', 'Please confirm you actually heard or worked '
+            . $call . ' - cluster spots must be real reports.');
+    $spot['callsign'] = $call; $spot['freq_khz'] = $freq;
+    $command = fphunt_spot_command($spot);
+    $cfg = fphunt_cluster_cfg($cfgOverride);
+    if (!$cfg['enabled'] || $cfg['host'] === '') {
+        fphunt_spot_log($pdo,$user,$spot,'disabled',
+            'Cluster relay not enabled/configured.',$command,$now);
+        return array('disabled', 'Cluster relay is off - spot not sent. '
+            . '(An admin enables it in the spot page config; '
+            . $call . ' is still on the hunt list here.)');
+    }
+    // Rate limits: one relay per member per interval (spot page
+    // rule), plus same-station repeat guard across members.
+    if (fphunt_table_exists($pdo, 'hunt_spots')) {
+        $s = $pdo->prepare("SELECT MAX(created_at) FROM hunt_spots
+            WHERE actor_call=:ac AND status IN ('sent','test_ok')");
+        $s->execute(array(':ac'=>$user['call']));
+        $last = $s->fetchColumn();
+        if ($last !== false && $last !== null
+            && ($now - (int)$last) < $cfg['min_interval'] * 60) {
+            $wait = (int)ceil($cfg['min_interval'] - ($now-(int)$last)/60);
+            fphunt_spot_log($pdo,$user,$spot,'rate_limited',
+                'Relay held: actor rate limit.',$command,$now);
+            return array('rate_limited', 'Cluster spot held for about ' . $wait
+                . ' more minute' . ($wait===1?'':'s')
+                . ' (one cluster spot per ' . $cfg['min_interval']
+                . ' minutes keeps the cluster happy).');
+        }
+        $s = $pdo->prepare("SELECT MAX(created_at) FROM hunt_spots
+            WHERE callsign=:c AND status='sent'");
+        $s->execute(array(':c'=>$call));
+        $last = $s->fetchColumn();
+        if ($last !== false && $last !== null
+            && ($now - (int)$last) < $cfg['min_interval'] * 60) {
+            $wait = (int)ceil($cfg['min_interval'] - ($now-(int)$last)/60);
+            fphunt_spot_log($pdo,$user,$spot,'rate_limited',
+                'Relay held: same station spotted recently.',$command,$now);
+            return array('rate_limited', $call . ' was already spotted to the '
+                . 'cluster a few minutes ago - held for about ' . $wait
+                . ' more minute' . ($wait===1?'':'s') . '.');
+        }
+    }
+    $errno = 0; $errstr = '';
+    $sock = @fsockopen($cfg['host'], $cfg['port'], $errno, $errstr,
+        max(1, $cfg['connect_timeout']));
+    if (!$sock) {
+        fphunt_spot_log($pdo,$user,$spot,'failed',
+            'Connect to '.$cfg['host'].':'.$cfg['port'].' failed: '.$errstr.' ('.$errno.')',
+            $command,$now);
+        return array('failed', 'DX cluster relay failed to connect - spot not sent. '
+            . 'An admin can check the relay log.');
+    }
+    stream_set_blocking($sock, false);
+    $readSecs = max(1, $cfg['read_timeout']);
+    try {
+        $greeting = fphunt_cluster_read_until($sock,'login',microtime(true)+$readSecs);
+        if (stripos($greeting,'login')===false
+            && stripos($greeting,'callsign')===false
+            && stripos($greeting,'call sign')===false)
+            $greeting .= fphunt_cluster_read_until($sock,'login',microtime(true)+1);
+        fwrite($sock, $cfg['call'] . "\r\n");
+        $after = fphunt_cluster_read_until($sock,'password',microtime(true)+$readSecs);
+        if ($cfg['password'] !== '' && stripos($after,'password') !== false) {
+            fwrite($sock, $cfg['password'] . "\r\n");
+            $after .= fphunt_cluster_read_until($sock,'',microtime(true)+1);
+        }
+        if ($cfg['test_mode']) {
+            @fwrite($sock, "bye\r\n"); fclose($sock);
+            fphunt_spot_log($pdo,$user,$spot,'test_ok',
+                'Test mode: logged in as '.$cfg['call'].' at '
+                .$cfg['host'].':'.$cfg['port'].'; no spot sent.',$command,$now);
+            return array('test_ok', 'Cluster relay is in test mode - login checked '
+                . 'OK, but no spot was sent to the cluster yet.');
+        }
+        fwrite($sock, $command . "\r\n");
+        $echo = fphunt_cluster_read_until($sock,'',microtime(true)+1);
+        @fwrite($sock, "bye\r\n"); fclose($sock);
+        $detail = 'Sent via '.$cfg['host'].':'.$cfg['port'].' as '.$cfg['call'].'.';
+        if (preg_match('/\b(error|invalid|reject|not allowed|unknown command)\b/i',$echo))
+            $detail .= ' Node reply mentioned a possible error: '
+                . fphunt_sanitise_comment($echo,160);
+        fphunt_spot_log($pdo,$user,$spot,'sent',$detail,$command,$now);
+        return array('sent', 'Spotted ' . $call . ' to the DX cluster as '
+            . $cfg['call'] . ' - other piggies can hunt them now. '
+            . 'It should appear on DXWatch shortly.');
+    } catch (Exception $e) {
+        @fclose($sock);
+        fphunt_spot_log($pdo,$user,$spot,'failed','Relay error: '.$e->getMessage(),$command,$now);
+        return array('failed', 'DX cluster relay hit an error - spot not sent.');
+    }
+}
