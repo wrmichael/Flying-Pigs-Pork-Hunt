@@ -567,6 +567,47 @@ ok(fphunt_chat_ensure($empty, $now) === true
    && count(fphunt_chat_rooms($empty, $now)) === 1,
    'fresh DB: hunt chat tables lazy-created, HQ seeded');
 
+// --- Brand: /hunt/ Pork Hunt vs /chase/ Pork Chase ----------
+ok(fphunt_brand_detect('/hunt/','/hunt/index.php','auto') === 'hunt',
+   'brand: /hunt/ is hunt');
+ok(fphunt_brand_detect('/chase/','/chase/index.php','auto') === 'chase',
+   'brand: /chase/ is chase');
+// Apache rewrite: URL stays /chase/, files served from hunt/.
+ok(fphunt_brand_detect('/chase/api.php','/hunt/api.php','auto') === 'chase',
+   'brand: rewrite REQUEST_URI wins over SCRIPT_NAME');
+ok(fphunt_brand_detect('/chase/','/hunt/index.php','hunt') === 'hunt'
+   && fphunt_brand_detect('/hunt/','/hunt/index.php','chase') === 'chase'
+   && fphunt_brand_detect('/other/','/index.php','bogus') === 'hunt',
+   'brand: config override wins, bogus falls back to hunt');
+ok(fphunt_brand_word('name','chase') === 'Pork Chase'
+   && fphunt_brand_word('hq','chase') === 'Chase HQ'
+   && fphunt_brand_word('name','hunt') === 'Pork Hunt',
+   'brand: name/HQ words');
+ok(fphunt_brand_text('Pork Hunt: happy hunting, hunters! '
+       . 'HUNT list, hunted piggies, hunter\'s log', 'chase')
+   === 'Pork Chase: happy chasing, chasers! '
+       . 'CHASE list, chased piggies, chaser\'s log',
+   'brand: text swap case/plural/possessive');
+ok(fphunt_brand_text('Pork Hunt hunting', 'hunt')
+   === 'Pork Hunt hunting', 'brand: hunt text unchanged');
+ok(fphunt_brand_room_name('Hunt HQ', true, 'chase') === 'Chase HQ'
+   && fphunt_brand_room_name('Hunt HQ', true, 'hunt') === 'Hunt HQ'
+   && fphunt_brand_room_name('The Pigpen', true, 'chase') === 'The Pigpen'
+   && fphunt_brand_room_name('Hunt HQ', false, 'chase') === 'Hunt HQ',
+   'brand: factory HQ swaps, admin/user room names respected');
+$idx = file_get_contents(dirname(__DIR__) . '/index.php');
+$js = file_get_contents(dirname(__DIR__) . '/assets/hunt.js');
+ok(strpos($idx, "fphunt_brand_word('name')") !== false
+   && strpos($idx, '<h1>Pork Hunt</h1>') === false
+   && strpos($idx, 'window.FPHUNT_BRAND') !== false,
+   'brand: index renders brand name + passes dict to JS');
+ok(strpos($js, "fetch('api.php'") !== false
+   && strpos($idx, 'href="assets/hunt.css"') !== false
+   && strpos($idx, 'href="admin.php"') !== false,
+   'brand: relative api/asset/admin paths stay in-folder');
+ok(file_exists(dirname(__DIR__) . '/chase-htaccess.txt'),
+   'brand: chase rewrite htaccess shipped');
+
 
 echo "\n$pass passed, $fail failed\n";
 

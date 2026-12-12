@@ -9,14 +9,14 @@ $user = fphunt_current_user($pdo);
 if (!$pdo || !$user || !fphunt_chat_is_admin($pdo, $user)) {
     http_response_code(403);
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-       . '<title>Pork Hunt Admin</title>'
+       . '<title>' . fphunt_brand_word('name') . ' Admin</title>'
        . '<link rel="stylesheet" href="assets/hunt.css"></head><body>'
-       . '<section class="panel"><h2>⚙️ Pork Hunt Admin</h2>'
+       . '<section class="panel"><h2>⚙️ ' . fphunt_brand_word('name') . ' Admin</h2>'
        . '<p>Admins only. '
        . ($user ? 'Your callsign is not on the club admin list.'
-                : 'Log in on the <a href="./">Pork Hunt page</a> first '
+                : 'Log in on the <a href="./">' . fphunt_brand_word('name') . ' page</a> first '
                   . '(same login as awards/chat), then come back.')
-       . '</p><p><a href="./">← Back to Pork Hunt</a></p>'
+       . '</p><p><a href="./">← Back to ' . fphunt_brand_word('name') . '</a></p>'
        . '</section></body></html>';
     exit;
 }
@@ -49,25 +49,25 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
 ?><!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pork Hunt Admin - Flying Pigs QRP Club</title>
+<title><?php echo fphunt_brand_word('name'); ?> Admin - Flying Pigs QRP Club</title>
 <link rel="stylesheet" href="assets/hunt.css">
 <link rel="icon" type="image/svg+xml" href="assets/flying-pigs-logo.svg"></head><body>
 <header class="banner"><img class="banner-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
-<div class="banner-text"><h1>Pork Hunt Admin</h1>
-<p class="tagline">Hunt chat settings - changes apply immediately.</p></div>
-<a class="btn home-link" href="./">← Pork Hunt</a></header>
+<div class="banner-text"><h1><?php echo fphunt_brand_word('name'); ?> Admin</h1>
+<p class="tagline"><?php echo fphunt_brand_word('Noun'); ?> chat settings - changes apply immediately.</p></div>
+<a class="btn home-link" href="./">← <?php echo fphunt_brand_word('name'); ?></a></header>
 
 <?php if ($notice) echo '<p class="notice">' . fphunt_h($notice) . '</p>'; ?>
 <?php if ($error) echo '<p class="error">' . fphunt_h($error) . '</p>'; ?>
 
 <section class="panel">
-  <h2>💬 Hunt chat rooms</h2>
+  <h2>💬 <?php echo fphunt_brand_word('Noun'); ?> chat rooms</h2>
   <form method="post" class="grid hunt-form">
     <input type="hidden" name="csrf" value="<?php echo fphunt_h(fphunt_csrf_token()); ?>">
     <label>Default room name
       <input name="room_name" maxlength="40"
         value="<?php echo fphunt_h($set['room_name']); ?>">
-      <span class="fineprint">The home room everyone lands in.</span></label>
+      <span class="fineprint">The home room everyone lands in. Factory “Hunt HQ” shows as “Chase HQ” on the chase page; rename it and both pages use your name.</span></label>
     <?php admin_field('Room idle archive (days)', 'archive_days',
         $set['archive_days'], 1, 90,
         'Rooms with no messages/presence this long leave the list (data kept).'); ?>
@@ -82,7 +82,7 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
         $set['max_msg_bytes'], 100, 2000, 'Longer messages are trimmed.'); ?>
     <label class="check wide"><input type="checkbox" name="chat_enabled"
       value="1"<?php echo $set['chat_enabled'] ? ' checked' : ''; ?>>
-      Hunt chat enabled (uncheck = kill switch: dock hidden, sending off)</label>
+      <?php echo fphunt_brand_word('Noun'); ?> chat enabled (uncheck = kill switch: dock hidden, sending off)</label>
     <div class="wide hunt-buttons">
       <button type="submit" class="primary">Save settings</button>
       <span class="fineprint">Archive/prune housekeeping runs
@@ -109,7 +109,7 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
 
 <footer><a href="<?php echo fphunt_h(FPHUNT_HOME_URL); ?>">Flying Pigs home</a> ·
 Flying Pigs International QRP Club · W8PIG ·
-<a href="./">Pork Hunt</a> ·
+<a href="./"><?php echo fphunt_brand_word('name'); ?></a> ·
 <a href="<?php echo fphunt_h(FPHUNT_SPOT_URL); ?>">Spot</a> ·
 <a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">Chat</a> ·
 <a href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">Awards</a></footer>

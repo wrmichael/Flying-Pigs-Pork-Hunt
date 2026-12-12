@@ -14,7 +14,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             list($u, $error) = fphunt_try_login($pdo,
                 isset($_POST['callsign']) ? $_POST['callsign'] : '',
                 isset($_POST['password']) ? $_POST['password'] : '');
-            if ($u) $notice = 'Welcome to the hunt, ' . $u['call'] . '!';
+            if ($u) $notice = 'Welcome to the ' . fphunt_brand_word('noun') . ', ' . $u['call'] . '!';
         }
     }
 }
@@ -28,7 +28,7 @@ list($hunt, $huntNotes) = $pdo ? fphunt_hunt_list($pdo, $user, $worked)
 $chat = $pdo ? fphunt_chat_panel($pdo)
     : array('available'=>false,'enabled'=>true,'presence'=>array(),
             'messages'=>array(),'rooms'=>array(),
-            'room_name'=>FPHUNT_CHAT_ROOM_NAME);
+            'room_name'=>fphunt_brand_room_name(FPHUNT_CHAT_ROOM_NAME, true));
 $roomName = $chat['room_name'];
 $isAdmin = $pdo && $user && fphunt_chat_is_admin($pdo, $user);
 $recent = $user ? fphunt_recent_hunt_logs($pdo, $user) : array();
@@ -37,14 +37,14 @@ foreach ($hunt as $r) if ($r['score'] > 0) $neededCount++;
 function hunt_table($hunt, $user) {
     if (!$hunt) {
         echo '<p class="empty">No piggies on the air right now. '
-           . 'Spot yourself and start the hunt!</p>';
+           . fphunt_brand_text('Spot yourself and start the hunt!') . '</p>';
         return;
     }
     echo '<div class="table-wrap"><table class="spots hunt"><thead><tr>'
        . '<th>Callsign</th><th class="num col-fp">FP#</th><th class="col-name">Name</th><th>State</th>'
        . '<th class="num">Freq kHz</th><th>Band</th><th>Mode</th><th>Where</th>'
-       . '<th>Why hunt</th><th class="num">When</th>'
-       . ($user ? '<th>Hunt</th>' : '') . '</tr></thead><tbody>';
+       . '<th>Why ' . fphunt_brand_word('verb') . '</th><th class="num">When</th>'
+       . ($user ? '<th>' . fphunt_brand_word('Noun') . '</th>' : '') . '</tr></thead><tbody>';
     foreach ($hunt as $r) {
         $cls = $r['score'] >= 100 ? ' class="hot"'
              : ($r['score'] > 0 ? ' class="warm"' : '');
@@ -81,7 +81,7 @@ function hunt_table($hunt, $user) {
         } elseif (!empty($r['worked_at'])) {
             echo '<span class="badge worked">Worked ✓ just now</span>';
         } elseif ($r['is_you']) {
-            echo '<span class="dim">that\'s you - happy hunting!</span>';
+            echo '<span class="dim">' . fphunt_brand_text("that's you - happy hunting!") . '</span>';
         } elseif ($user) {
             echo '<span class="dim">worked / no award need</span>';
         } else {
@@ -119,11 +119,11 @@ function progress_bar($label, $n, $of) {
 ?><!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pork Hunt - Flying Pigs QRP Club</title>
+<title><?php echo fphunt_brand_word('name'); ?> - Flying Pigs QRP Club</title>
 <link rel="stylesheet" href="assets/hunt.css">
 <link rel="icon" type="image/svg+xml" href="assets/flying-pigs-logo.svg"></head><body>
 <header class="banner"><img class="banner-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
-<div class="banner-text"><h1>Pork Hunt</h1>
+<div class="banner-text"><h1><?php echo fphunt_brand_word('name'); ?></h1>
 <p class="tagline">Who's on the air, and who do <em>you</em> still need?</p></div>
 <a class="btn home-link" href="<?php echo fphunt_h(FPHUNT_HOME_URL); ?>">← Flying Pigs home</a>
 <button type="button" class="about-btn" id="aboutBtn">About</button></header>
@@ -133,7 +133,7 @@ function progress_bar($label, $n, $of) {
 
 <section class="panel top-panel">
 <?php if ($user): ?>
-  <div class="who">Hunting as <strong><?php echo fphunt_h($user['call']); ?></strong>
+  <div class="who"><?php echo fphunt_brand_word('Ing'); ?> as <strong><?php echo fphunt_h($user['call']); ?></strong>
   <?php echo $user['is_javelina'] ? '<span class="badge">Javelina</span>'
       : 'FP-' . (int)$user['fpn']; ?>
   <?php if ($user['name']) echo ' - ' . fphunt_h($user['name']); ?>
@@ -142,14 +142,14 @@ function progress_bar($label, $n, $of) {
     <a class="btn primary" href="<?php echo fphunt_h(FPHUNT_SPOT_URL); ?>">📍 Spot yourself</a>
     <a class="btn" href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">💬 The Sty chat</a>
     <a class="btn" href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">🏆 Awards</a>
-    <?php if ($isAdmin): ?><a class="btn" href="admin.php">⚙️ Hunt admin</a><?php endif; ?>
+    <?php if ($isAdmin): ?><a class="btn" href="admin.php">⚙️ <?php echo fphunt_brand_word('Noun'); ?> admin</a><?php endif; ?>
     <form method="post" class="inline">
       <input type="hidden" name="csrf" value="<?php echo fphunt_h(fphunt_csrf_token()); ?>">
       <button type="submit" name="logout" value="1">Log out</button></form>
   </div>
 <?php else: ?>
-  <h2>Log in to hunt</h2>
-  <p class="fineprint">Same login as awards/chat. Logged in, the hunt list
+  <h2>Log in to <?php echo fphunt_brand_word('verb'); ?></h2>
+  <p class="fineprint">Same login as awards/chat. Logged in, the <?php echo fphunt_brand_word('noun'); ?> list
   flags piggies in states and countries you still need. Just looking?
   The list below is public.</p>
   <form method="post" class="grid login-grid">
@@ -165,7 +165,7 @@ function progress_bar($label, $n, $of) {
 <section class="panel hero">
   <h2>🎯 On the air now
   <span class="count" id="huntCount"><?php echo count($hunt); ?> piggie<?php echo count($hunt) === 1 ? '' : 's'; ?>
-  <?php if ($user && $neededCount) echo '- ' . $neededCount . ' worth hunting for you'; ?></span></h2>
+  <?php if ($user && $neededCount) echo '- ' . $neededCount . ' worth ' . fphunt_brand_word('ing') . ' for you'; ?></span></h2>
   <div id="modeChips" class="chips filter-chips" role="group" aria-label="Filter by mode">
     <button type="button" data-mode="" class="chip active">All modes</button>
     <button type="button" data-mode="CW" class="chip">CW</button>
@@ -190,7 +190,7 @@ function progress_bar($label, $n, $of) {
   <h2>✏️ Log / spot someone</h2>
   <p class="fineprint">Worked or heard a piggie who isn't on the list?
   Enter them here - roster lookup fills FP#/name/state for Flying Pigs,
-  non-members welcome too. Log it, spot 'em for the other hunters, or both.</p>
+  non-members welcome too. Log it, spot 'em for the other <?php echo fphunt_brand_word('ers'); ?>, or both.</p>
   <form id="manualForm" class="grid hunt-form">
     <label>Callsign <input name="callsign" id="manualCall" autocomplete="off"
       placeholder="callsign" required></label>
@@ -209,7 +209,7 @@ function progress_bar($label, $n, $of) {
     <label>Date UTC <input name="qso_date" type="date"
       value="<?php echo gmdate('Y-m-d'); ?>"></label>
     <label>Time UTC <input name="utc" value="<?php echo gmdate('Hi'); ?>"></label>
-    <label class="wide">Comment <input name="comment" value="Pork Hunt"></label>
+    <label class="wide">Comment <input name="comment" value="<?php echo fphunt_brand_word('name'); ?>"></label>
     <label class="wide">Cluster spot comment (blank = auto)
       <input name="spot_comment" placeholder="FP 2041 QRP CW KY"></label>
     <label class="wide check"><input type="checkbox" name="heard" value="1">
@@ -224,9 +224,9 @@ function progress_bar($label, $n, $of) {
 </section>
 
 <section class="panel" id="recentPanel">
-  <h2>🧺 Logged this hunt <span class="count">today (UTC)</span></h2>
+  <h2>🧺 Logged this <?php echo fphunt_brand_word('noun'); ?> <span class="count">today (UTC)</span></h2>
   <div id="recentList"><?php
-    if (!$recent) echo '<p class="empty">Nothing logged from Pork Hunt yet today. Go get one!</p>';
+    if (!$recent) echo '<p class="empty">' . fphunt_brand_text('Nothing logged from Pork Hunt yet today. Go get one!') . '</p>';
     else {
       echo '<ul class="recent">';
       foreach ($recent as $q) {
@@ -244,7 +244,7 @@ function progress_bar($label, $n, $of) {
 
 <div class="columns">
 <section class="panel">
-  <h2>🏆 Your hunt progress</h2>
+  <h2>🏆 Your <?php echo fphunt_brand_word('noun'); ?> progress</h2>
   <?php if (!$user): ?>
     <p class="empty">Log in and your WAS / DX progress shows here,
     with the states you still need.</p>
@@ -275,9 +275,9 @@ function progress_bar($label, $n, $of) {
   <h2>💬 <?php echo fphunt_h($roomName); ?> chat</h2>
   <div id="chatPanel">
   <?php if (!$chat['enabled']): ?>
-    <p class="empty">Hunt chat is switched off right now.</p>
+    <p class="empty"><?php echo fphunt_brand_word('Noun'); ?> chat is switched off right now.</p>
   <?php elseif (!$chat['available']): ?>
-    <p class="empty">Hunt chat unavailable right now.</p>
+    <p class="empty"><?php echo fphunt_brand_word('Noun'); ?> chat unavailable right now.</p>
   <?php elseif ($chat['presence']): ?>
     <div class="chips"><?php foreach ($chat['presence'] as $p) {
         echo '<span class="chip">' . fphunt_h($p['callsign']);
@@ -285,7 +285,7 @@ function progress_bar($label, $n, $of) {
         echo '</span>'; } ?></div>
   <?php else: ?><p class="empty">Nobody in <?php echo fphunt_h($roomName); ?> right now.</p><?php endif; ?>
   </div>
-  <p class="fineprint">Pork Hunt has its own chat rooms in the
+  <p class="fineprint"><?php echo fphunt_brand_word('name'); ?> has its own chat rooms in the
   messenger dock (bottom of the screen) - plain text, with an
   optional Morse <strong>Listen</strong> toggle. The Sty Morse
   chat is a separate room.</p>
@@ -304,7 +304,9 @@ function progress_bar($label, $n, $of) {
 Flying Pigs International QRP Club · W8PIG ·
 <a href="<?php echo fphunt_h(FPHUNT_SPOT_URL); ?>">Spot</a> ·
 <a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">Chat</a> ·
-<a href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">Awards</a></footer>
+<a href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">Awards</a> ·
+Prefer “<?php echo fphunt_brand_word('other'); ?>”?
+<a href="../<?php echo fphunt_brand_word('other'); ?>/"><?php echo fphunt_brand_word('other_name'); ?></a></footer>
 
 
 
@@ -391,7 +393,7 @@ Flying Pigs International QRP Club · W8PIG ·
     <label>RST rcvd <input name="rst_rcvd" value="599"></label>
     <label>Date UTC <input name="qso_date" type="date"></label>
     <label>Time UTC <input name="utc"></label>
-    <label class="wide">Comment <input name="comment" value="Pork Hunt"></label>
+    <label class="wide">Comment <input name="comment" value="<?php echo fphunt_brand_word('name'); ?>"></label>
     <label class="wide">Cluster spot comment (blank = auto)
       <input name="spot_comment"></label>
     <label class="wide check"><input type="checkbox" name="heard" value="1">
@@ -408,37 +410,38 @@ Flying Pigs International QRP Club · W8PIG ·
 
 <div class="splash" id="splash" hidden><div class="splash-card">
   <img class="splash-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
-  <h2>Pork Hunt</h2>
-  <p class="splash-tag">The Flying Pigs hunting page</p>
+  <h2><?php echo fphunt_brand_word('name'); ?></h2>
+  <p class="splash-tag">The Flying Pigs <?php echo fphunt_brand_word('ing'); ?> page</p>
   <p><strong>On the air now</strong> mashes the spotting page's two
   lists - piggies who spotted themselves in the Sty, and piggies
   heard in the Wild by RBN skimmers and the DX cluster - into one
-  hunt list.</p>
-  <p>Log in (same login as awards/chat) and Pork Hunt cross-checks
+  <?php echo fphunt_brand_word('noun'); ?> list.</p>
+  <p>Log in (same login as awards/chat) and <?php echo fphunt_brand_word('name'); ?> cross-checks
   every piggie against <strong>your</strong> awards log: needed
   states, needed countries, and piggies you've never worked float
   to the top with badges. A piggie in a state you need, on
-  7.060 right now - that's the hunt.</p>
+  7.060 right now - that's the <?php echo fphunt_brand_word('noun'); ?>.</p>
   <p>Worked one? Hit <strong>Log it</strong> right on their row - it
   lands in your awards log and your progress updates on the spot.
   <strong>Spot 'em</strong> sends them to the DX cluster so other
-  piggies can hunt them too. Heard or worked someone who isn't
+  piggies can <?php echo fphunt_brand_word('verb'); ?> them too. Heard or worked someone who isn't
   listed? Use the Log / spot someone panel.</p>
   <p>Your WAS/DX progress is below, and the chat dock rides along
-  at the bottom of the screen wherever you scroll. Pork Hunt has
+  at the bottom of the screen wherever you scroll. <?php echo fphunt_brand_word('name'); ?> has
   its own chat rooms - <?php echo fphunt_h($roomName); ?>
   plus rooms members create (40m CW, Sprint tonight...) - plain
   text, with an optional Morse <strong>Listen</strong> toggle if
   you want new messages keyed. The Sty Morse chat is a separate
   room, linked from the dock. Spot yourself from the spotting
-  page so other hunters can find you.</p>
-  <button type="button" class="primary splash-btn" id="splashBtn">Start hunting</button>
+  page so other <?php echo fphunt_brand_word('ers'); ?> can find you.</p>
+  <button type="button" class="primary splash-btn" id="splashBtn">Start <?php echo fphunt_brand_word('ing'); ?></button>
 </div></div>
 <script>window.FPHUNT_POLL=<?php echo (int)FPHUNT_POLL_SECONDS; ?>;
 window.FPHUNT_CSRF=<?php echo json_encode(fphunt_csrf_token()); ?>;
 window.FPHUNT_LOGGED_IN=<?php echo $user ? 'true' : 'false'; ?>;
 window.FPHUNT_USER_CALL=<?php echo json_encode($user ? $user['call'] : ''); ?>;
-window.FPHUNT_ROOM_NAME=<?php echo json_encode($roomName); ?>;</script>
+window.FPHUNT_ROOM_NAME=<?php echo json_encode($roomName); ?>;
+window.FPHUNT_BRAND=<?php echo json_encode(fphunt_brand_dict()); ?>;</script>
 <script src="assets/mode-filter.js"></script>
 <script src="assets/morse.js"></script>
 <script src="assets/hunt.js"></script>

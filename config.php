@@ -13,6 +13,84 @@ fphunt_def('FPHUNT_CHAT_URL','/chat/');
 fphunt_def('FPHUNT_SPOT_URL','/spot/');
 fphunt_def('FPHUNT_WAP_URL','/wap/');
 fphunt_def('FPHUNT_POLL_SECONDS',30);
+// --- Brand: Pork Hunt (/hunt/) vs Pork Chase (/chase/) -----
+// One codebase, two folders (copy, symlink, or Apache rewrite
+// from chase/ to hunt/). Brand auto-detects from the request
+// URL path segment - REQUEST_URI first, so an internal rewrite
+// (/chase/ serving hunt/ files, SCRIPT_NAME=/hunt/index.php)
+// still brands as chase. Override in config.local.php:
+// define('FPHUNT_BRAND','chase'); // or 'hunt', or 'auto'
+fphunt_def('FPHUNT_BRAND','auto');
+function fphunt_brand_detect($uri, $script, $override = null) {
+    $o = strtolower(trim((string)$override));
+    if ($o === 'hunt' || $o === 'chase') return $o;
+    foreach (array($uri, $script) as $path) {
+        $p = parse_url((string)$path, PHP_URL_PATH);
+        if ($p === null || $p === false) $p = (string)$path;
+        foreach (explode('/', strtolower($p)) as $seg) {
+            if ($seg === 'chase' || $seg === 'hunt') return $seg;
+        }
+    }
+    return 'hunt';
+}
+function fphunt_brand() {
+    static $brand = null;
+    if ($brand === null) {
+        $brand = fphunt_brand_detect(
+            isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '',
+            isset($_SERVER['SCRIPT_NAME']) ? $_SERVER['SCRIPT_NAME'] : '',
+            FPHUNT_BRAND);
+    }
+    return $brand;
+}
+function fphunt_brand_dict($brand = null) {
+    $brand = $brand === null ? fphunt_brand() : $brand;
+    if ($brand === 'chase') {
+        return array('brand'=>'chase','name'=>'Pork Chase',
+            'noun'=>'chase','Noun'=>'Chase','verb'=>'chase',
+            'ing'=>'chasing','Ing'=>'Chasing','er'=>'chaser',
+            'ers'=>'chasers','ed'=>'chased','hq'=>'Chase HQ',
+            'other'=>'hunt','other_name'=>'Pork Hunt');
+    }
+    return array('brand'=>'hunt','name'=>'Pork Hunt',
+        'noun'=>'hunt','Noun'=>'Hunt','verb'=>'hunt',
+        'ing'=>'hunting','Ing'=>'Hunting','er'=>'hunter',
+        'ers'=>'hunters','ed'=>'hunted','hq'=>'Hunt HQ',
+        'other'=>'chase','other_name'=>'Pork Chase');
+}
+function fphunt_brand_word($key, $brand = null) {
+    $d = fphunt_brand_dict($brand);
+    return isset($d[$key]) ? $d[$key] : $key;
+}
+// Swap hunt wording in OUR OWN literal strings (never user data:
+// comments, room names and callsigns stay exactly as typed).
+function fphunt_brand_text($text, $brand = null) {
+    $brand = $brand === null ? fphunt_brand() : $brand;
+    if ($brand !== 'chase') return $text;
+    $map = array('hunting'=>'chasing','hunters'=>'chasers',
+        'hunter'=>'chaser','hunted'=>'chased','hunts'=>'chases',
+        'hunt'=>'chase');
+    return preg_replace_callback(
+        '/\b(hunting|hunters|hunter|hunted|hunts|hunt)\b/i',
+        function ($m) use ($map) {
+            $w = $map[strtolower($m[1])];
+            if ($m[1] === strtoupper($m[1])) return strtoupper($w);
+            if ($m[1][0] === strtoupper($m[1][0]))
+                return ucfirst($w);
+            return $w;
+        }, (string)$text);
+}
+// Default-room display name: factory "Hunt HQ" shows as
+// "Chase HQ" under chase; an admin-renamed room is respected
+// in both brands. User-created room names never swap.
+function fphunt_brand_room_name($name, $isDefault, $brand = null) {
+    if ($isDefault && in_array($name,
+            array('Hunt HQ','Chase HQ'), true)) {
+        return fphunt_brand_word('hq', $brand);
+    }
+    return $name;
+}
+
 // Must match awards FPWAS_COUNT_FROM (standard-award cutoff).
 fphunt_def('FPHUNT_COUNT_FROM','2026-12-08');
 // Wild spots shown this many minutes (match spot page).

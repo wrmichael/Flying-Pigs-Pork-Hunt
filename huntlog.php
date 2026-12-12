@@ -222,7 +222,7 @@ function fphunt_log_qso(PDO $pdo, $user, $in, $now = null, $confirmSameDay = fal
     if (!$user) return array('logged_out', array('error' => 'Log in to log QSOs.'));
     if (!fphunt_table_exists($pdo, 'qsos'))
         return array('no_log_table', array('error' =>
-            'Awards log (qsos) not found - Pork Hunt is read-only until awards is installed.'));
+            fphunt_brand_text('Awards log (qsos) not found - Pork Hunt is read-only until awards is installed.')));
     list($c, $errs, $kind) = fphunt_validate_qso($in);
     if ($c['callsign'] === $user['call'])
         return array('own_call', array('error' => 'That is your own callsign - no logging yourself, piggie.'));
@@ -281,7 +281,7 @@ function fphunt_log_qso(PDO $pdo, $user, $in, $now = null, $confirmSameDay = fal
 function fphunt_undo_log(PDO $pdo, $user, $qsoId) {
     if (!$user) return array('logged_out', array('error' => 'Log in first.'));
     if (!fphunt_table_exists($pdo, 'qsos') || !fphunt_table_exists($pdo, 'hunt_logs'))
-        return array('not_found', array('error' => 'That hunt log entry was not found.'));
+        return array('not_found', array('error' => fphunt_brand_text('That hunt log entry was not found.')));
     $ownerFpn = fphunt_owner_fpn($user);
     $s = $pdo->prepare("SELECT q.callsign FROM hunt_logs h
         JOIN qsos q ON q.id=h.qso_id
@@ -290,7 +290,7 @@ function fphunt_undo_log(PDO $pdo, $user, $qsoId) {
     $s->execute(array(':q'=>(int)$qsoId,':oc'=>$user['call'],':of'=>$ownerFpn));
     $row = $s->fetch();
     if (!$row) return array('not_found', array('error' =>
-        'That entry is not one of your hunt logs - nothing deleted.'));
+        fphunt_brand_text('That entry is not one of your hunt logs - nothing deleted.')));
     $pdo->prepare("DELETE FROM qsos WHERE id=:q AND owner_call=:oc AND owner_fpn=:of")
         ->execute(array(':q'=>(int)$qsoId,':oc'=>$user['call'],':of'=>$ownerFpn));
     $pdo->prepare("DELETE FROM hunt_logs WHERE qso_id=:q")
@@ -404,7 +404,7 @@ function fphunt_spot_log(PDO $pdo, $user, $spot, $status, $detail, $command, $no
                 VALUES (NULL,:c,:st,:d,:cmd,:now)")
                 ->execute(array(':c'=>fphunt_norm_call($spot['callsign']),
                     ':st'=>$status,
-                    ':d'=>substr('Pork Hunt spot by ' . $user['call'] . ': '
+                    ':d'=>substr(fphunt_brand_word('name') . ' spot by ' . $user['call'] . ': '
                         . (string)$detail, 0, 300),
                     ':cmd'=>substr((string)$command,0,200), ':now'=>$now));
         } catch (Exception $e) { /* non-fatal */ }
@@ -451,7 +451,7 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
             'Cluster relay not enabled/configured.',$command,$now);
         return array('disabled', 'Cluster relay is off - spot not sent. '
             . '(An admin enables it in the spot page config; '
-            . $call . ' is still on the hunt list here.)');
+            . $call . ' is still on the ' . fphunt_brand_word('noun') . ' list here.)');
     }
     // Rate limits: one relay per member per interval (spot page
     // rule), plus same-station repeat guard across members.
@@ -525,7 +525,7 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
                 . fphunt_sanitise_comment($echo,160);
         fphunt_spot_log($pdo,$user,$spot,'sent',$detail,$command,$now);
         return array('sent', 'Spotted ' . $call . ' to the DX cluster as '
-            . $cfg['call'] . ' - other piggies can hunt them now. '
+            . $cfg['call'] . ' - other piggies can ' . fphunt_brand_word('verb') . ' them now. '
             . 'It should appear on DXWatch shortly.');
     } catch (Exception $e) {
         @fclose($sock);

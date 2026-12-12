@@ -590,7 +590,8 @@ function fphunt_chat_settings(PDO $pdo, $forceReload = false) {
     return $out;
 }
 function fphunt_chat_room_name(PDO $pdo) {
-    return fphunt_chat_settings($pdo)['room_name'];
+    return fphunt_brand_room_name(
+        fphunt_chat_settings($pdo)['room_name'], true);
 }
 // Save settings (admin only). $in: partial key=>value map;
 // unknown keys ignored, numbers clamped to bounds, room name
@@ -750,7 +751,9 @@ function fphunt_chat_rooms(PDO $pdo, $now = null) {
         $s->execute(array(':fresh'=>$fresh));
         $rooms = array();
         foreach ($s->fetchAll() as $r) {
-            $rooms[] = array('id'=>(int)$r['id'], 'name'=>$r['name'],
+            $rooms[] = array('id'=>(int)$r['id'],
+                'name'=>fphunt_brand_room_name($r['name'],
+                    (bool)(int)$r['is_default']),
                 'topic'=>$r['topic'], 'creator'=>$r['creator_call'],
                 'is_default'=>(bool)(int)$r['is_default'],
                 'presence_count'=>(int)$r['presence_count'],
@@ -781,7 +784,7 @@ function fphunt_chat_create_room(PDO $pdo, $user, $name, $topic,
     $topic = fphunt_room_clean_topic($topic);
     $set = fphunt_chat_settings($pdo);
     if (!$set['chat_enabled']) {
-        return array('disabled', 'Hunt chat is switched off right now.');
+        return array('disabled', fphunt_brand_text('Hunt chat is switched off right now.'));
     }
     try {
         $s = $pdo->prepare("SELECT id FROM hunt_rooms
@@ -983,7 +986,7 @@ function fphunt_chat_send(PDO $pdo, $user, $roomId, $body, $now = null) {
     }
     $set = fphunt_chat_settings($pdo);
     if (!$set['chat_enabled']) {
-        return array('disabled', 'Hunt chat is switched off right now.');
+        return array('disabled', fphunt_brand_text('Hunt chat is switched off right now.'));
     }
     if (!fphunt_chat_room($pdo, (int)$roomId, $now)) {
         return array('not_found', 'That room is gone - back to '

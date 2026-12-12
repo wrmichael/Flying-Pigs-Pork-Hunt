@@ -172,9 +172,34 @@ PHP 7.4 compatible.
    badges against a known needed state. Admins: `admin.php`
    for hunt chat settings (linked from the top panel).
 
+### Optional: /chase/ (Pork Chase)
+
+Same page, chase wording everywhere (title, splash, buttons,
+chat dock — factory "Hunt HQ" shows as "Chase HQ"; an
+admin-renamed room and user-created rooms keep their names).
+One codebase: brand auto-detects from the URL path, so /hunt/
+and /chase/ share the database, login, rooms and settings.
+Footer cross-links the two. Install /chase/ any of these ways:
+
+1. **Apache rewrite (works over plain FTP):** create
+   `public_html/chase/`, upload `chase-htaccess.txt` into it
+   renamed to `.htaccess`. /chase/ then serves the hunt/ files
+   while the URL stays /chase/. One update updates both.
+2. **Symlink** (SSH: `ln -s hunt chase` in public_html, or
+   cPanel File Manager if it offers symlinks). Plain FTP
+   cannot create symlinks.
+3. **Copy** the folder to `public_html/chase/` — works, but
+   every update must be applied to both copies (and each copy
+   has its own config.local.php).
+
+Force a brand regardless of URL in config.local.php:
+`define('FPHUNT_BRAND','chase');` (or `'hunt'`; default
+`'auto'`).
+
+
 ## Tests
 
-`php tests/run-tests.php` — 118 tests: the original 23
+`php tests/run-tests.php` — 128 tests (incl. hunt/chase brand detection, wording swap, room-name rules): the original 23
 (counting, merge, badges, sort, degradation) plus hunt logging
 (insert correctness, negative FP#, Digital/dB, DX row, US-country
 drop, validation rejects, exact-dupe block, same-day confirm,

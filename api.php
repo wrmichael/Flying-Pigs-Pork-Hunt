@@ -132,7 +132,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'rst_rcvd'=>fphunt_post('rst_rcvd','599'),
             'qso_date'=>fphunt_post('qso_date', gmdate('Y-m-d',$now)),
             'utc'=>fphunt_post('utc', gmdate('Hi',$now)),
-            'comment'=>fphunt_post('comment','Pork Hunt'),
+            'comment'=>fphunt_post('comment',fphunt_brand_word('name')),
             'confirmed'=>fphunt_post('confirmed'));
         list($status, $payload) = fphunt_log_qso($pdo, $user, $in, $now,
             !empty($_POST['confirm_same_day']));

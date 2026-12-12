@@ -1,6 +1,20 @@
 // Pork Hunt: splash + polling + real-time log / spot-'em +
 // mode/band filters + hunt chat dock (own rooms, opt-in Morse Listen).
 (function () {
+  var BRAND = window.FPHUNT_BRAND || {name: 'Pork Hunt', hq: 'Hunt HQ'};
+  function bt(s) { // brand-swap our own literal strings
+    if (BRAND.brand !== 'chase') return s;
+    var map = {hunting:'chasing', hunters:'chasers', hunter:'chaser',
+      hunted:'chased', hunts:'chases', hunt:'chase'};
+    return String(s).replace(/\b(hunting|hunters|hunter|hunted|hunts|hunt)\b/gi,
+      function (w) {
+        var r = map[w.toLowerCase()];
+        if (w === w.toUpperCase()) return r.toUpperCase();
+        if (w[0] === w[0].toUpperCase())
+          return r[0].toUpperCase() + r.slice(1);
+        return r;
+      });
+  }
   var splash = document.getElementById('splash');
   var KEY = 'fphunt_splash_seen';
   function showSplash() { if (splash) splash.hidden = false; }
@@ -127,12 +141,12 @@
       if ((modeFilter || bandFilter) && rows.length !== data.hunt.length) {
         txt += ' of ' + data.hunt.length;
       }
-      if (data.logged_in && needed) txt += ' - ' + needed + ' worth hunting for you';
+      if (data.logged_in && needed) txt += ' - ' + needed + bt(' worth hunting for you');
       countEl.textContent = txt;
     }
     if (!data.hunt.length) {
       el.innerHTML = '<p class="empty">No piggies on the air right now. '
-        + 'Spot yourself and start the hunt!</p>';
+        + bt('Spot yourself and start the hunt!') + '</p>';
       return;
     }
     if (!rows.length) {
@@ -144,8 +158,8 @@
     var h = '<div class="table-wrap"><table class="spots hunt"><thead><tr>'
       + '<th>Callsign</th><th class="num col-fp">FP#</th><th class="col-name">Name</th><th>State</th>'
       + '<th class="num">Freq kHz</th><th>Band</th><th>Mode</th><th>Where</th>'
-      + '<th>Why hunt</th><th class="num">When</th>'
-      + (data.logged_in ? '<th>Hunt</th>' : '') + '</tr></thead><tbody>';
+      + '<th>' + bt('Why hunt') + '</th><th class="num">When</th>'
+      + (data.logged_in ? '<th>' + bt('Hunt') + '</th>' : '') + '</tr></thead><tbody>';
     rows.forEach(function (r) {
       var cls = r.score >= 100 ? ' class="hot"' : (r.score > 0 ? ' class="warm"' : '');
       h += '<tr' + cls + '><td class="call">' + esc(r.call)
@@ -176,7 +190,7 @@
       } else if (r.worked_at) {
         h += '<span class="badge worked">Worked ✓ just now</span>';
       } else {
-        h += '<span class="dim">' + (r.is_you ? "that's you - happy hunting!"
+        h += '<span class="dim">' + (r.is_you ? bt("that's you - happy hunting!")
           : data.logged_in ? 'worked / no award need'
           : 'log in to see your needs') + '</span>';
       }
@@ -235,7 +249,7 @@
     var el = document.getElementById('recentList');
     if (!el || !data.recent) return;
     if (!data.recent.length) {
-      el.innerHTML = '<p class="empty">Nothing logged from Pork Hunt yet today. Go get one!</p>';
+      el.innerHTML = '<p class="empty">' + bt('Nothing logged from Pork Hunt yet today. Go get one!') + '</p>';
       return;
     }
     el.innerHTML = '<ul class="recent">' + data.recent.map(function (q) {
@@ -252,7 +266,7 @@
     if (!el || !data.chat.available) return;
     if (!data.chat.presence.length) {
       el.innerHTML = '<p class="empty">Nobody in '
-        + esc(window.FPHUNT_ROOM_NAME || 'Hunt HQ') + ' right now.</p>';
+        + esc(window.FPHUNT_ROOM_NAME || BRAND.hq) + ' right now.</p>';
       return;
     }
     el.innerHTML = '<div class="chips">'
@@ -304,7 +318,7 @@
     set('mode', mapMode(r.mode));
     set('rst_sent', '599'); set('rst_rcvd', '599');
     set('qso_date', now.date); set('utc', now.time);
-    var comment = 'Pork Hunt';
+    var comment = BRAND.name;
     if (r.power) comment += ' ' + r.power + 'W';
     set('comment', comment);
     set('spot_comment', '');
@@ -547,7 +561,7 @@
       var r = currentRoom();
       if (dockRoomTitle) {
         dockRoomTitle.textContent = r ? r.name
-          : (window.FPHUNT_ROOM_NAME || 'Hunt HQ');
+          : (window.FPHUNT_ROOM_NAME || BRAND.hq);
       }
       if (!dockRoomSel) return;
       var html = dockRooms.map(function (rm) {
@@ -642,7 +656,7 @@
           dockActive = false;
           if (!data.ok) return;
           if (!data.available) {
-            dockMsgs.innerHTML = '<p class="empty">Hunt chat unavailable right now.</p>';
+            dockMsgs.innerHTML = '<p class="empty">' + bt('Hunt chat unavailable right now.') + '</p>';
             dockPresenceEl.textContent = 'unavailable';
             dockLoaded = true;
             return;
