@@ -126,23 +126,14 @@ ok(count($huntOut) === 4, 'logged-out sees public hunt list');
 $anyBadge = false; foreach ($huntOut as $r) if ($r['badges']) $anyBadge = true;
 ok(!$anyBadge, 'logged-out gets no personal badges');
 
-// Chat panel + degradation.
-$pdo->exec("INSERT INTO presence VALUES ('KB9BVN',-57,'s1',$now,$now,$now,0,0)");
-$pdo->exec("INSERT INTO presence VALUES ('W0EB',-616,'s2',$now," . ($now-3600) . ",$now,0,0)");
-$pdo->exec("INSERT INTO messages (fpn,callsign,body,created_at)
-    VALUES (-57,'KB9BVN','CQ OINK', $now)");
-$chat = fphunt_chat_panel($pdo, $now);
-ok($chat['available'] && count($chat['presence']) === 1, 'presence freshness filter');
-ok(count($chat['messages']) === 1, 'recent chat messages');
-
+// (Hunt chat rooms tested at the end; Sty tables seeded in
+// test_db prove isolation there.)
 $empty = new PDO('sqlite::memory:');
 $empty->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $empty->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
 list($h2, $n2) = fphunt_hunt_list($empty, $user,
     fphunt_worked_sets($empty, $user, 2026), $now);
 ok($h2 === array() && count($n2) === 1, 'no spot tables: graceful note');
-ok(fphunt_chat_panel($empty, $now)['available'] === false,
-   'no chat tables: panel unavailable');
 ok(fphunt_worked_sets($empty, $user, 2026)['has_log'] === false,
    'no qsos table: has_log false');
 
@@ -369,64 +360,212 @@ $ft8Badges = array_map(function($b){return $b[0];}, $ft8['badges']);
 ok(in_array('needed-state',$ft8Badges,true), 'FT8 piggie needed-state badge');
 ok(fphunt_map_mode('FT8') === 'Digital', 'FT8 log prefill maps to Digital');
 
-// ============ Sty messenger dock backend ============
-// Seed chat history: member, bot (presence-flagged), Javelina.
+// ============ Hunt chat rooms + settings ============
+// Own rooms, NOT the Sty: seed Sty tables with a message and
+// prove hunt chat ignores them entirely.
 $pdo->exec("DELETE FROM messages");
 $pdo->exec("INSERT INTO messages (fpn,callsign,body,created_at)
-    VALUES (57,'KB9BVN','CQ OINK de Brian', $now-600),
-           (616,'W0EB','bot-ish hello', $now-540),
-           (0,'W9JAV','javelina here', $now-480)");
-$pdo->exec("INSERT OR REPLACE INTO presence VALUES ('W0EB',616,'bot-sess',$now,$now,$now,1,0)");
-$hist = fphunt_chat_messages($pdo, 0);
-ok(count($hist) === 3, 'dock history fetch');
-ok($hist[0]['call']==='KB9BVN' && $hist[0]['fpn']===57
-   && !$hist[0]['is_bot'] && !$hist[0]['is_javelina'], 'member message shape');
-ok($hist[1]['is_bot'], 'bot badge from presence');
-ok($hist[2]['is_javelina'], 'javelina badge from fpn 0');
-$inc = fphunt_chat_messages($pdo, $hist[1]['id']);
-ok(count($inc) === 1 && $inc[0]['call'] === 'W9JAV', 'incremental since-id fetch');
-// Send: exact chat-app row shape (positive fpn, plain body).
-list($st,$msg) = fphunt_chat_send($pdo, $user, '  hello sty  ', $now);
-$row = $pdo->query("SELECT * FROM messages WHERE id=".(int)$msg['id'])->fetch();
-ok($st==='sent' && $row['callsign']==='AC9HP' && (int)$row['fpn']===4286
-   && $row['body']==='hello sty' && (int)$row['created_at']===$now,
-   'dock send stores chat-identical row');
-$inc2 = fphunt_chat_messages($pdo, $hist[2]['id']);
-ok(count($inc2)===1 && $inc2[0]['body']==='hello sty',
-   'sent message visible incrementally (chat page sees it too)');
-// Javelina send fpn 0; logged-out + empty + truncation.
-list($st,$msgJ) = fphunt_chat_send($pdo, $jav, 'jav says hi', $now);
-ok($st==='sent' && $msgJ['fpn']===0 && $msgJ['is_javelina'], 'javelina send');
-list($st,) = fphunt_chat_send($pdo, null, 'hi', $now);
-ok($st==='logged_out', 'logged-out cannot send');
-list($st,) = fphunt_chat_send($pdo, $user, '   ', $now);
-ok($st==='empty', 'empty message refused');
-list($st,$msgL) = fphunt_chat_send($pdo, $user, str_repeat('x',600), $now);
-ok($st==='sent' && strlen($msgL['body'])===500, '500-byte cap like chat app');
-// Presence heartbeat: hunt viewer present; live seat elsewhere
-// is not stolen; stale seat is taken over.
-ok(fphunt_chat_heartbeat($pdo,$user,true,$now,'hunt-sess'), 'heartbeat present');
-$pres = $pdo->query("SELECT * FROM presence WHERE callsign='AC9HP'")->fetch();
-ok($pres && $pres['session_id']==='hunt-sess' && (int)$pres['fpn']===4286
-   && (int)$pres['last_active']===$now, 'presence row written');
-$pdo->exec("INSERT OR REPLACE INTO presence VALUES ('KB9BVN',57,'phone-sess',$now,$now,$now,0,0)");
+    VALUES (57,'KB9BVN','sty only message', $now)");
+$pdo->exec("INSERT OR REPLACE INTO presence VALUES ('KB9BVN',57,'sty-sess',$now,$now,$now,0,0)");
+$rooms = fphunt_chat_rooms($pdo, $now);
+ok(count($rooms) === 1 && $rooms[0]['name'] === 'Hunt HQ'
+   && $rooms[0]['is_default'], 'default room Hunt HQ seeded');
+ok(fphunt_chat_messages($pdo, 1, 0, 200, $now) === array(),
+   'Sty messages do not leak into hunt rooms');
+ok(fphunt_chat_presence($pdo, 1, $now) === array(),
+   'Sty presence does not leak into hunt rooms');
+$panel = fphunt_chat_panel($pdo, $now);
+ok($panel['available'] && $panel['enabled']
+   && $panel['room_name'] === 'Hunt HQ', 'chat panel Hunt HQ');
+// Settings defaults.
+$set = fphunt_chat_settings($pdo);
+ok($set['archive_days'] === 7 && $set['retention_days'] === 7
+   && $set['max_rooms'] === 3 && $set['cooldown_min'] === 0
+   && $set['max_msg_bytes'] === 500 && $set['chat_enabled'] === 1
+   && $set['room_name'] === 'Hunt HQ', 'settings defaults (7/7/3/0/500/on)');
+// Send to Hunt HQ: member + Javelina shapes, isolation.
+list($st,$msg) = fphunt_chat_send($pdo, $user, 1, '  hello HQ  ', $now);
+ok($st === 'sent' && $msg['body'] === 'hello HQ' && $msg['room_id'] === 1
+   && $msg['fpn'] === 4286 && !$msg['is_javelina'], 'send to Hunt HQ');
+list($st,$msgJ) = fphunt_chat_send($pdo, $jav, 1, 'jav here', $now);
+ok($st === 'sent' && $msgJ['fpn'] === 0 && $msgJ['is_javelina'],
+   'javelina send, badge shape');
+$hist = fphunt_chat_messages($pdo, 1, 0, 200, $now);
+ok(count($hist) === 2, 'HQ history fetch');
+$inc = fphunt_chat_messages($pdo, 1, $hist[0]['id'], 200, $now);
+ok(count($inc) === 1 && $inc[0]['call'] === 'W9JAV',
+   'incremental since-id fetch');
+list($st,) = fphunt_chat_send($pdo, null, 1, 'hi', $now);
+ok($st === 'logged_out', 'logged-out cannot send');
+list($st,) = fphunt_chat_send($pdo, $user, 1, '   ', $now);
+ok($st === 'empty', 'empty message refused');
+list($st,$msgL) = fphunt_chat_send($pdo, $user, 1, str_repeat('x',600), $now);
+ok($st === 'sent' && strlen($msgL['body']) === 500, '500-byte cap default');
+list($st,) = fphunt_chat_send($pdo, $user, 999, 'hi', $now);
+ok($st === 'not_found', 'send to missing room refused');
+// Create rooms: name/topic sanitised, duplicate case-insensitive.
 $brian = array('call'=>'KB9BVN','fpn'=>57,'is_javelina'=>false,'name'=>'Brian','state'=>'IN');
-fphunt_chat_heartbeat($pdo,$brian,true,$now+10,'desktop-sess');
-$presB = $pdo->query("SELECT * FROM presence WHERE callsign='KB9BVN'")->fetch();
-ok($presB['session_id']==='phone-sess', 'live seat not stolen');
-fphunt_chat_heartbeat($pdo,$brian,true,$now+1000,'desktop-sess');
-$presB = $pdo->query("SELECT * FROM presence WHERE callsign='KB9BVN'")->fetch();
-ok($presB['session_id']==='desktop-sess', 'stale seat taken over');
-$names = array_map(function($r){return $r['callsign'];},
-    fphunt_chat_presence($pdo,$now+1000));
-ok(in_array('KB9BVN',$names,true), 'presence list fresh only');
-// Absent chat tables degrade gracefully.
-ok(fphunt_chat_messages($empty,0) === array()
-   && !fphunt_chat_available($empty), 'no messages table: dock unavailable');
-list($st,) = fphunt_chat_send($empty,$user,'hi',$now);
-ok($st==='unavailable', 'send with no chat tables: unavailable');
-ok(fphunt_chat_heartbeat($empty,$user,true,$now,'s') === false,
-   'heartbeat with no presence table: false, no crash');
+list($st,$room40) = fphunt_chat_create_room($pdo, $brian,
+    '  40m   CW ', 'sprint <b>tonight</b>', $now);
+ok($st === 'created' && $room40['name'] === '40m CW'
+   && $room40['topic'] === 'sprint btonight/b'
+   && $room40['creator'] === 'KB9BVN', 'create room, sanitised');
+list($st,) = fphunt_chat_create_room($pdo, $user, '40M cw', '', $now);
+ok($st === 'duplicate', 'duplicate room name refused (case-insensitive)');
+list($st,) = fphunt_chat_create_room($pdo, null, 'Nope Room', '', $now);
+ok($st === 'logged_out', 'logged-out cannot create rooms');
+list($st,) = fphunt_chat_create_room($pdo, $user, 'x', '', $now);
+ok($st === 'bad_name', 'too-short room name refused');
+// Room isolation: message + presence stay in their room.
+list($st,$msg40) = fphunt_chat_send($pdo, $brian, $room40['id'],
+    'anyone on 7060?', $now);
+ok($st === 'sent', 'send to created room');
+ok(count(fphunt_chat_messages($pdo, 1, 0, 200, $now)) === 3
+   && count(fphunt_chat_messages($pdo, $room40['id'], 0, 200, $now)) === 1,
+   'messages isolated per room');
+fphunt_chat_heartbeat($pdo, $brian, $room40['id'], true, $now, 'b-sess');
+fphunt_chat_heartbeat($pdo, $user, 1, true, $now, 'w-sess');
+$namesHQ = array_map(function($r){return $r['callsign'];},
+    fphunt_chat_presence($pdo, 1, $now));
+$names40 = array_map(function($r){return $r['callsign'];},
+    fphunt_chat_presence($pdo, $room40['id'], $now));
+ok($namesHQ === array('AC9HP','W9JAV') && $names40 === array('KB9BVN'),
+   'presence isolated per room');
+// Switching rooms moves the seat.
+fphunt_chat_heartbeat($pdo, $brian, 1, true, $now+5, 'b-sess');
+ok(fphunt_chat_presence($pdo, $room40['id'], $now+5) === array()
+   && count(fphunt_chat_presence($pdo, 1, $now+5)) === 3,
+   'switching rooms moves presence seat');
+// Room list: presence counts + last_msg_id for unread.
+$rooms = fphunt_chat_rooms($pdo, $now+5);
+$byId = array(); foreach ($rooms as $r) $byId[$r['id']] = $r;
+ok($byId[1]['presence_count'] === 3
+   && $byId[$room40['id']]['last_msg_id'] === $msg40['id'],
+   'room list presence count + last_msg_id (unread source)');
+// Rate limit: max active rooms per creator (default 3).
+fphunt_chat_create_room($pdo, $brian, 'FT8 watering hole', '', $now);
+fphunt_chat_create_room($pdo, $brian, 'Sprint tonight', '', $now);
+list($st,) = fphunt_chat_create_room($pdo, $brian, 'One too many', '', $now);
+ok($st === 'rate_limit', 'max 3 active rooms per creator');
+// Close permissions: stranger no, creator yes, default never,
+// admin (config pair) yes for someone else's room.
+$dan = array('call'=>'N8IE','fpn'=>6,'is_javelina'=>false,'name'=>'Dan','state'=>'OH');
+list($st,) = fphunt_chat_close_room($pdo, $dan, $room40['id'], $now);
+ok($st === 'closed', 'admin can close another member room');
+list($st,) = fphunt_chat_close_room($pdo, $user, 1, $now);
+ok($st === 'default', 'default room undeletable');
+$sprint = null;
+foreach (fphunt_chat_rooms($pdo, $now) as $r) {
+    if ($r['name'] === 'Sprint tonight') $sprint = $r;
+}
+$eric = array('call'=>'KF8FCC','fpn'=>5200,'is_javelina'=>false,'name'=>'Eric','state'=>'MI');
+$pdo->exec("INSERT OR IGNORE INTO members (fpn,callsign,firstname,state,is_sk,is_admin)
+    VALUES (5200,'KF8FCC','Eric','MI',0,1)");
+ok(fphunt_chat_is_admin($pdo, $eric), 'roster is_admin grants admin (KF8FCC)');
+ok(!fphunt_chat_is_admin($pdo, $jav), 'javelina never admin');
+$stranger = array('call'=>'W1XYZ','fpn'=>9999,'is_javelina'=>false,'name'=>'','state'=>'');
+list($st,) = fphunt_chat_close_room($pdo, $stranger, $sprint['id'], $now);
+ok($st === 'forbidden', 'stranger cannot close a room');
+list($st,) = fphunt_chat_close_room($pdo, $brian, $sprint['id'], $now);
+ok($st === 'closed', 'creator can close own room');
+// Closed room name can be reused; closed room leaves list.
+list($st,$room40b) = fphunt_chat_create_room($pdo, $brian, '40m CW', '', $now);
+ok($st === 'created', 'closed room name reusable');
+// Settings: non-admin blocked, admin saves, bounds clamped,
+// persistence + immediate effect (rename, max bytes, cooldown).
+list($st,) = fphunt_chat_save_settings($pdo, $stranger,
+    array('archive_days'=>3), $now);
+ok($st === 'forbidden', 'non-admin cannot save settings');
+list($st,) = fphunt_chat_save_settings($pdo, null,
+    array('archive_days'=>3), $now);
+ok($st === 'logged_out', 'logged-out cannot save settings');
+list($st,$msgS) = fphunt_chat_save_settings($pdo, $user, array(
+    'archive_days'=>999, 'retention_days'=>0, 'max_rooms'=>2,
+    'cooldown_min'=>10, 'max_msg_bytes'=>120,
+    'room_name'=>'The Hunt HQ'), $now);
+$set = fphunt_chat_settings($pdo);
+ok($st === 'saved' && $set['archive_days'] === 90
+   && $set['retention_days'] === 1 && $set['max_rooms'] === 2
+   && $set['cooldown_min'] === 10 && $set['max_msg_bytes'] === 120
+   && $set['room_name'] === 'The Hunt HQ',
+   'settings saved, bounds clamped');
+ok(fphunt_chat_room($pdo, 1, $now)['name'] === 'The Hunt HQ',
+   'default room renamed live');
+list($st,$msgCap) = fphunt_chat_send($pdo, $user, 1,
+    str_repeat('y', 300), $now);
+ok($st === 'sent' && strlen($msgCap['body']) === 120,
+   'max message bytes setting applies immediately');
+// Cooldown: Brian created 40m CW at $now; next create refused.
+list($st,) = fphunt_chat_create_room($pdo, $brian, 'Cooldown test', '', $now+60);
+ok($st === 'rate_limit', 'creation cooldown setting applies');
+// Restore sane settings for housekeeping tests.
+fphunt_chat_save_settings($pdo, $user, array(
+    'archive_days'=>7, 'retention_days'=>7, 'max_rooms'=>3,
+    'cooldown_min'=>0, 'max_msg_bytes'=>500,
+    'room_name'=>'Hunt HQ'), $now);
+// Housekeeping: 7-day idle archive + message prune, backdated.
+list($st,$oldRoom) = fphunt_chat_create_room($pdo, $user,
+    'Old timers', '', $now - 8*86400);
+$pdo->exec("UPDATE hunt_rooms SET last_activity=" . ($now - 8*86400)
+    . " WHERE id=" . (int)$oldRoom['id']);
+$pdo->prepare("INSERT INTO hunt_messages
+    (room_id,fpn,callsign,is_javelina,body,created_at)
+    VALUES (1,57,'KB9BVN',0,'ancient',:t)")
+    ->execute(array(':t'=>$now - 8*86400));
+$pdo->prepare("INSERT INTO hunt_messages
+    (room_id,fpn,callsign,is_javelina,body,created_at)
+    VALUES (1,57,'KB9BVN',0,'recent enough',:t)")
+    ->execute(array(':t'=>$now - 6*86400));
+fphunt_chat_housekeeping($pdo, $now, true);
+$names = array_map(function($r){return $r['name'];},
+    fphunt_chat_rooms($pdo, $now));
+ok(!in_array('Old timers', $names, true),
+   'room idle 8 days auto-archived (7-day setting)');
+$bodies = array_map(function($m){return $m['body'];},
+    fphunt_chat_messages($pdo, 1, 0, 200, $now));
+ok(!in_array('ancient', $bodies, true)
+   && in_array('recent enough', $bodies, true),
+   'messages past 7-day retention pruned, newer kept');
+$left = (int)$pdo->query("SELECT COUNT(*) FROM hunt_messages
+    WHERE body='ancient'")->fetchColumn();
+ok($left === 0, 'pruned message row actually deleted');
+// Housekeeping throttled: second non-forced run is a no-op.
+ok(fphunt_chat_housekeeping($pdo, $now+60) === false,
+   'housekeeping throttled hourly');
+// Kill switch: dock disabled, send/create refused, panel off.
+fphunt_chat_save_settings($pdo, $user, array('chat_enabled'=>0), $now);
+list($st,) = fphunt_chat_send($pdo, $user, 1, 'anyone?', $now);
+ok($st === 'disabled', 'kill switch blocks sending');
+list($st,) = fphunt_chat_create_room($pdo, $user, 'Nope', '', $now);
+ok($st === 'disabled', 'kill switch blocks room creation');
+$panel = fphunt_chat_panel($pdo, $now);
+ok(!$panel['enabled'] && !$panel['available'],
+   'kill switch hides dock (panel disabled)');
+fphunt_chat_save_settings($pdo, $user, array('chat_enabled'=>1), $now);
+ok(fphunt_chat_panel($pdo, $now)['available'], 'chat re-enabled');
+// Read-only DB degradation: tables cannot be created.
+$roPath = sys_get_temp_dir() . '/fphunt-ro-' . getmypid() . '.sqlite';
+@unlink($roPath);
+$ro = new PDO('sqlite:' . $roPath);
+$ro->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$ro->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+$ro->exec("CREATE TABLE dummy (id INTEGER)");
+$ro = null; chmod($roPath, 0444);
+$ro = new PDO('sqlite:' . $roPath);
+$ro->exec('PRAGMA query_only = ON'); // root ignores file perms
+$ro->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$ro->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+ok(fphunt_chat_ensure($ro, $now) === false
+   && fphunt_chat_messages($ro, 1, 0, 200, $now) === array()
+   && fphunt_chat_rooms($ro, $now) === array(),
+   'read-only DB: chat degrades, no crash');
+list($st,) = fphunt_chat_send($ro, $user, 1, 'hi', $now);
+ok($st === 'unavailable', 'read-only DB: send unavailable');
+$ro = null; chmod($roPath, 0644); @unlink($roPath);
+// Fresh writable DB: lazy creation + seed on first use.
+ok(fphunt_chat_ensure($empty, $now) === true
+   && count(fphunt_chat_rooms($empty, $now)) === 1,
+   'fresh DB: hunt chat tables lazy-created, HQ seeded');
 
 
 echo "\n$pass passed, $fail failed\n";

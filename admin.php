@@ -1,0 +1,116 @@
+<?php
+// Pork Hunt admin: hunt chat settings. Same admin identity
+// as awards/spot (config callsign+FP# pairs, or roster
+// super/is_admin flag). Settings live in hunt_settings and
+// take effect immediately.
+require_once __DIR__ . '/huntlog.php';
+$pdo = fphunt_db();
+$user = fphunt_current_user($pdo);
+if (!$pdo || !$user || !fphunt_chat_is_admin($pdo, $user)) {
+    http_response_code(403);
+    echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+       . '<title>Pork Hunt Admin</title>'
+       . '<link rel="stylesheet" href="assets/hunt.css"></head><body>'
+       . '<section class="panel"><h2>⚙️ Pork Hunt Admin</h2>'
+       . '<p>Admins only. '
+       . ($user ? 'Your callsign is not on the club admin list.'
+                : 'Log in on the <a href="./">Pork Hunt page</a> first '
+                  . '(same login as awards/chat), then come back.')
+       . '</p><p><a href="./">← Back to Pork Hunt</a></p>'
+       . '</section></body></html>';
+    exit;
+}
+$notice = ''; $error = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!fphunt_csrf_ok(isset($_POST['csrf']) ? $_POST['csrf'] : '')) {
+        $error = 'Form expired - try again.';
+    } else {
+        $in = array(
+            'archive_days'   => isset($_POST['archive_days']) ? $_POST['archive_days'] : null,
+            'retention_days' => isset($_POST['retention_days']) ? $_POST['retention_days'] : null,
+            'max_rooms'      => isset($_POST['max_rooms']) ? $_POST['max_rooms'] : null,
+            'cooldown_min'   => isset($_POST['cooldown_min']) ? $_POST['cooldown_min'] : null,
+            'max_msg_bytes'  => isset($_POST['max_msg_bytes']) ? $_POST['max_msg_bytes'] : null,
+            'chat_enabled'   => isset($_POST['chat_enabled']) ? 1 : 0,
+            'room_name'      => isset($_POST['room_name']) ? $_POST['room_name'] : null,
+        );
+        list($status, $msg) = fphunt_chat_save_settings($pdo, $user, $in);
+        if ($status === 'saved') $notice = $msg; else $error = $msg;
+    }
+}
+$set = fphunt_chat_settings($pdo, true);
+$rooms = fphunt_chat_rooms($pdo);
+function admin_field($label, $name, $value, $min, $max, $hint) {
+    echo '<label>' . fphunt_h($label)
+       . ' <input type="number" name="' . $name . '" value="'
+       . (int)$value . '" min="' . $min . '" max="' . $max . '">'
+       . '<span class="fineprint">' . fphunt_h($hint) . '</span></label>';
+}
+?><!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pork Hunt Admin - Flying Pigs QRP Club</title>
+<link rel="stylesheet" href="assets/hunt.css">
+<link rel="icon" type="image/svg+xml" href="assets/flying-pigs-logo.svg"></head><body>
+<header class="banner"><img class="banner-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
+<div class="banner-text"><h1>Pork Hunt Admin</h1>
+<p class="tagline">Hunt chat settings - changes apply immediately.</p></div>
+<a class="btn home-link" href="./">← Pork Hunt</a></header>
+
+<?php if ($notice) echo '<p class="notice">' . fphunt_h($notice) . '</p>'; ?>
+<?php if ($error) echo '<p class="error">' . fphunt_h($error) . '</p>'; ?>
+
+<section class="panel">
+  <h2>💬 Hunt chat rooms</h2>
+  <form method="post" class="grid hunt-form">
+    <input type="hidden" name="csrf" value="<?php echo fphunt_h(fphunt_csrf_token()); ?>">
+    <label>Default room name
+      <input name="room_name" maxlength="40"
+        value="<?php echo fphunt_h($set['room_name']); ?>">
+      <span class="fineprint">The home room everyone lands in.</span></label>
+    <?php admin_field('Room idle archive (days)', 'archive_days',
+        $set['archive_days'], 1, 90,
+        'Rooms with no messages/presence this long leave the list (data kept).'); ?>
+    <?php admin_field('Message retention (days)', 'retention_days',
+        $set['retention_days'], 1, 90,
+        'Older messages are pruned (deleted) by housekeeping.'); ?>
+    <?php admin_field('Max active rooms per creator', 'max_rooms',
+        $set['max_rooms'], 1, 20, 'Spam guard.'); ?>
+    <?php admin_field('Room creation cooldown (minutes)', 'cooldown_min',
+        $set['cooldown_min'], 0, 1440, '0 = no cooldown.'); ?>
+    <?php admin_field('Max message length (bytes)', 'max_msg_bytes',
+        $set['max_msg_bytes'], 100, 2000, 'Longer messages are trimmed.'); ?>
+    <label class="check wide"><input type="checkbox" name="chat_enabled"
+      value="1"<?php echo $set['chat_enabled'] ? ' checked' : ''; ?>>
+      Hunt chat enabled (uncheck = kill switch: dock hidden, sending off)</label>
+    <div class="wide hunt-buttons">
+      <button type="submit" class="primary">Save settings</button>
+      <span class="fineprint">Archive/prune housekeeping runs
+      opportunistically on chat poll (hourly at most), and
+      immediately when settings are saved.</span>
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Rooms right now</h2>
+  <?php if (!$rooms): ?><p class="empty">No rooms yet.</p>
+  <?php else: ?><ul class="recent">
+  <?php foreach ($rooms as $r): ?>
+    <li><strong><?php echo fphunt_h($r['name']); ?></strong>
+    <?php if ($r['is_default']) echo '<span class="badge">default</span>'; ?>
+    <?php if ($r['topic']) echo ' - ' . fphunt_h($r['topic']); ?>
+    <span class="dim"><?php echo (int)$r['presence_count']; ?> here<?php
+      if ($r['creator']) echo ' · created by ' . fphunt_h($r['creator']); ?></span></li>
+  <?php endforeach; ?></ul><?php endif; ?>
+  <p class="fineprint">Admins can close any room from the dock
+  (＋ Room → Close this room). The default room cannot be closed.</p>
+</section>
+
+<footer><a href="<?php echo fphunt_h(FPHUNT_HOME_URL); ?>">Flying Pigs home</a> ·
+Flying Pigs International QRP Club · W8PIG ·
+<a href="./">Pork Hunt</a> ·
+<a href="<?php echo fphunt_h(FPHUNT_SPOT_URL); ?>">Spot</a> ·
+<a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">Chat</a> ·
+<a href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">Awards</a></footer>
+</body></html>

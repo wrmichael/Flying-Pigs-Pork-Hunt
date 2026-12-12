@@ -2,9 +2,10 @@
 // Pork Hunt JSON endpoint.
 // GET: hunt list + chat + progress + recent hunt logs.
 // POST (CSRF): action=log|undo|spot|logspot|lookup (login),
-//   chat_poll - Sty messenger dock incremental fetch + presence
-//               heartbeat (read-only when logged out)
-//   chat_send - send a plain-text Sty message (login)
+//   chat_poll - hunt-room dock: rooms list, incremental fetch,
+//               presence heartbeat (logged out: Hunt HQ read-only)
+//   chat_send - send a plain-text hunt-room message (login)
+//   chat_create_room / chat_close_room - room housekeeping (login)
 //   log     - quick-log a QSO into the shared awards qsos log
 //   undo    - delete a hunt-logged QSO (owner-checked)
 //   spot    - "Spot 'em" cluster relay only, no log entry
@@ -38,28 +39,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'error'=>'Form expired - refresh and try again.')); exit;
     }
     $action = fphunt_post('action');
-    if ($action === 'chat_poll') {
+    if ($action === 'chat_poll' || $action === 'chat_send'
+        || $action === 'chat_create_room'
+        || $action === 'chat_close_room') {
         $now = time();
-        if ($user) fphunt_chat_heartbeat($pdo, $user,
-            !empty($_POST['active']), $now);
-        $msgs = fphunt_chat_messages($pdo, (int)fphunt_post('after'));
-        $lastId = (int)fphunt_post('after');
+        $avail = fphunt_chat_ensure($pdo, $now)
+            && (bool)fphunt_chat_settings($pdo)['chat_enabled'];
+        // Logged-out visitors read the default room only.
+        $roomId = $user ? max(1, (int)fphunt_post('room', 1)) : 1;
+        if ($action === 'chat_create_room') {
+            list($status, $payload) = fphunt_chat_create_room($pdo,
+                $user, fphunt_post('name'), fphunt_post('topic'), $now);
+            echo json_encode(array(
+                'ok'=>($status === 'created'), 'status'=>$status,
+                'room'=>($status === 'created' ? $payload : null),
+                'error'=>($status === 'created' ? null : $payload),
+                'rooms'=>$user ? fphunt_chat_rooms($pdo, $now) : array()));
+            exit;
+        }
+        if ($action === 'chat_close_room') {
+            list($status, $msg) = fphunt_chat_close_room($pdo, $user,
+                (int)fphunt_post('room'), $now);
+            echo json_encode(array(
+                'ok'=>($status === 'closed'), 'status'=>$status,
+                'error'=>($status === 'closed' ? null : $msg),
+                'message'=>($status === 'closed' ? $msg : null),
+                'rooms'=>$user ? fphunt_chat_rooms($pdo, $now) : array()));
+            exit;
+        }
+        if ($action === 'chat_send') {
+            list($status, $payload) = fphunt_chat_send($pdo, $user,
+                $roomId, fphunt_post('body'), $now);
+            echo json_encode(array(
+                'ok'=>($status === 'sent'), 'status'=>$status,
+                'message'=>($status === 'sent' ? $payload : null),
+                'error'=>($status === 'sent' ? null : $payload),
+                'room_id'=>$roomId,
+                'presence'=>fphunt_chat_presence($pdo, $roomId, $now),
+                'rooms'=>$user ? fphunt_chat_rooms($pdo, $now) : array()));
+            exit;
+        }
+        // chat_poll
+        $room = $avail ? fphunt_chat_room($pdo, $roomId, $now) : null;
+        if ($avail && !$room) { $roomId = 1;
+            $room = fphunt_chat_room($pdo, 1, $now); }
+        if ($user && $avail) fphunt_chat_heartbeat($pdo, $user,
+            $roomId, !empty($_POST['active']), $now);
+        $after = (int)fphunt_post('after');
+        $msgs = $avail ? fphunt_chat_messages($pdo, $roomId, $after,
+            200, $now) : array();
+        $lastId = $after;
         foreach ($msgs as $m) $lastId = max($lastId, $m['id']);
         echo json_encode(array('ok'=>true,
-            'available'=>fphunt_chat_available($pdo),
+            'available'=>$avail,
+            'enabled'=>(bool)fphunt_chat_settings($pdo)['chat_enabled'],
             'logged_in'=>(bool)$user,
+            'room'=>$room, 'room_id'=>$roomId,
+            'rooms'=>$user ? fphunt_chat_rooms($pdo, $now) : array(),
+            'can_close'=>$room && $user
+                && !$room['is_default']
+                && ($room['creator'] === $user['call']
+                    || fphunt_chat_is_admin($pdo, $user)),
             'messages'=>$msgs, 'last_id'=>$lastId,
-            'presence'=>fphunt_chat_presence($pdo, $now)));
-        exit;
-    }
-    if ($action === 'chat_send') {
-        list($status, $payload) = fphunt_chat_send($pdo, $user,
-            fphunt_post('body'));
-        echo json_encode(array(
-            'ok'=>($status === 'sent'), 'status'=>$status,
-            'message'=>($status === 'sent' ? $payload : null),
-            'error'=>($status === 'sent' ? null : $payload),
-            'presence'=>fphunt_chat_presence($pdo)));
+            'presence'=>fphunt_chat_presence($pdo, $roomId, $now)));
         exit;
     }
     if (!$user) {

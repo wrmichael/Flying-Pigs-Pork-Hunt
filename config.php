@@ -17,8 +17,35 @@ fphunt_def('FPHUNT_POLL_SECONDS',30);
 fphunt_def('FPHUNT_COUNT_FROM','2026-12-08');
 // Wild spots shown this many minutes (match spot page).
 fphunt_def('FPHUNT_WILD_WINDOW_MIN',30);
-// Chat presence considered "in the Sty" this many seconds.
+// Hunt-room presence considered "here" this many seconds.
 fphunt_def('FPHUNT_PRESENCE_SECONDS',180);
+
+// --- Hunt chat rooms (own rooms, NOT the Sty Morse chat) ----
+// The dock is Pork Hunt's own multi-room text messenger.
+// These constants are only the factory defaults: club admins
+// adjust them live on hunt/admin.php (stored in the
+// hunt_settings table, takes effect immediately).
+fphunt_def('FPHUNT_CHAT_ROOM_NAME','Hunt HQ');
+// Messages older than this are pruned (rows deleted).
+fphunt_def('FPHUNT_CHAT_RETENTION_DAYS',7);
+// Non-default rooms idle this long auto-archive (hidden,
+// data retained). Creator/admin can close a room sooner.
+fphunt_def('FPHUNT_ROOM_ARCHIVE_DAYS',7);
+// Spam guard: max active created rooms per member + cooldown
+// between creations (minutes, 0 = none).
+fphunt_def('FPHUNT_ROOM_MAX_PER_CREATOR',3);
+fphunt_def('FPHUNT_ROOM_CREATE_COOLDOWN_MIN',0);
+fphunt_def('FPHUNT_CHAT_MAX_BYTES',500);
+fphunt_def('FPHUNT_CHAT_ENABLED',true);
+// Admins (callsign + positive FP number), same list as
+// awards/spot. Roster super/is_admin flag also grants admin
+// (KF8FCC via roster), exactly like awards.
+fphunt_def('FPHUNT_ADMINS', serialize(array(
+    array('N8IE', 6),      // Dan, Trustee
+    array('KB9BVN', 57),   // Brian, Contest Admin
+    array('W0EB', 616),    // Jim, Editor
+    array('AC9HP', 4286),  // Wayne, creator
+)));
 
 // --- DX cluster relay ("Spot 'em") ---------------------------
 // Same relay design/defaults as the spotting page: DISABLED by

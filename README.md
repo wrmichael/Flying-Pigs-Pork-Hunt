@@ -33,24 +33,37 @@ splash) — real estate belongs to the hunt list.
 2. **🏆 Your hunt progress** — WAS x/50, WAS-year, CONUS x/48,
    DX progress to next level (Piglet/Hog/Boar/Flying Pig),
    needed-state chips, pigs worked. Links to `/awards/`.
-3. **💬 Sty messenger dock** — a fixed chat dock (bottom-right
-   on desktop, bottom sheet on mobile) that stays on screen
-   wherever you scroll, collapsible to a bar with an unread
-   badge; open/closed state persists in localStorage. Plain
-   text only — **no Morse** audio/readout/stars. It reads and
-   writes the *same* shared `messages`/`presence` tables as
-   `/chat/`, so hunt messages appear in the Morse chat (keyed
-   there for those who want it — there is no Morse flag column;
-   a typed message is stored as plain body text, 500-byte cap,
-   exactly as the chat app stores it) and vice versa.
-   Incremental polling (~5 s open, ~20 s closed for the unread
-   badge), auto-scroll only when already at the bottom,
-   presence names/count in the header, link to the full Morse
-   chat. Logged-out visitors can read; sending needs login.
-   A logged-in hunt viewer counts as present in the Sty via
-   the presence heartbeat — without stealing the seat if
-   another live session (e.g. chat on their phone) holds it.
-   A slim "In the Sty now" presence panel remains in page flow.
+3. **💬 Hunt chat rooms + messenger dock** — Pork Hunt has
+   its *own* multi-room text chat (not the Sty Morse chat,
+   which stays a separate room linked from the dock). A
+   fixed dock (bottom-right desktop, bottom sheet mobile)
+   stays on screen wherever you scroll, collapsible with an
+   unread badge; open state and last room persist in
+   localStorage. Default room **Hunt HQ** (renameable in
+   admin settings) always exists; logged-in members create
+   public rooms ("40m CW", "FT8 watering hole", "Sprint
+   tonight") with an optional topic, switch via the room
+   selector (presence count + per-room unread), and chat
+   with presence scoped to the room being viewed. No
+   passwords/private rooms in v1. Logged-out visitors read
+   Hunt HQ only; sending/creating needs login. Creator or
+   club admin can close a room (Hunt HQ cannot be closed);
+   rooms idle 7 days auto-archive and messages older than
+   7 days are pruned, via hourly-throttled housekeeping on
+   poll. **Listen** toggle (default OFF, persisted) keys
+   new messages in the current room as `DE CALLSIGN
+   message` in Morse via WebAudio (5-40 WPM slider, default
+   18, 600 Hz, queued one at a time, off stops keying
+   immediately; per-message ▶ replay). Text always stays
+   visible - messenger first, no stars/hiding. Storage:
+   `hunt_rooms` / `hunt_messages` / `hunt_presence` /
+   `hunt_settings` in the shared DB, lazy-created.
+   **Admin settings** at `admin.php` (same admin identity
+   as awards/spot: config callsign+FP# pairs or roster
+   super/is_admin) adjust archive days, retention days,
+   max rooms per creator, creation cooldown, max message
+   bytes, chat on/off kill switch, and the default room
+   name - bounded, CSRF-protected, effective immediately.
 4. **Real-time hunt logging** — every hunt row (logged in, not
    your own spot) has **Log it** and **Spot 'em** buttons opening
    a compact prefilled form (callsign, FP#, name, state/country,
@@ -96,8 +109,9 @@ splash) — real estate belongs to the hunt list.
    scraped or embedded.
 
 First visit shows a splash explaining the page (remembered in
-localStorage, About button reopens). Hunt list + chat refresh by
-polling `api.php` every 30 s. Phone-first, real tables, club look
+localStorage, About button reopens). Hunt list refreshes by
+polling `api.php` every 30 s; the chat dock polls faster
+(~5 s open, ~20 s closed). Phone-first, real tables, club look
 shared with the spot page.
 
 ## Why not frames/iframes?
@@ -113,10 +127,10 @@ read-only queries and the full apps stay one click away.
 
 ## Data dependencies + graceful degradation
 
-Page views are read-only. First hunt log/spot lazily creates
-two small hunt tables in the shared DB: `hunt_logs` (which
+First hunt log/spot lazily creates `hunt_logs` (which
 `qsos` rows came from Pork Hunt — recent list, undo, badge)
-and `hunt_spots` (spot-'em relay log / rate limit). Shares
+and `hunt_spots` (spot-'em relay log / rate limit); first
+chat use lazily creates the hunt chat tables above. Shares
 `was.sqlite` and the
 `FPSESSION` login with awards/chat/spot (installs as
 `fpqrp.org/hunt/` beside them).
@@ -127,7 +141,7 @@ and `hunt_spots` (spot-'em relay log / rate limit). Shares
 | Badges/progress | awards `qsos` (+ `qrz_cache` for DX country) | public list, "no awards log yet" |
 | Hunt logging | awards `qsos` (write) | read-only message, no log buttons work |
 | Spot 'em relay | spot page cluster config (node, W8PIG) | ships disabled/test; button explains state |
-| Chat | chat `presence` + `messages` | "Chat tables not found yet" |
+| Hunt chat | own `hunt_*` tables (lazy-created) | dock hidden/unavailable note; kill switch in admin |
 | Login | awards `users` / Javelina `chat_users` + `members` roster | login error, public view still works |
 
 Logging validation mirrors awards v4.8.0 (`fpwas_validate_qso` /
@@ -155,11 +169,12 @@ PHP 7.4 compatible.
 2. Only if the DB lives elsewhere, create `hunt/config.local.php`
    setting `FPHUNT_WAS_DB_PATH`. No install.php, no schema.
 3. Visit `/hunt/`, log in with the awards/chat password, confirm
-   badges against a known needed state.
+   badges against a known needed state. Admins: `admin.php`
+   for hunt chat settings (linked from the top panel).
 
 ## Tests
 
-`php tests/run-tests.php` — 93 tests: the original 23
+`php tests/run-tests.php` — 118 tests: the original 23
 (counting, merge, badges, sort, degradation) plus hunt logging
 (insert correctness, negative FP#, Digital/dB, DX row, US-country
 drop, validation rejects, exact-dupe block, same-day confirm,
@@ -172,11 +187,15 @@ cluster send + W8PIG login + DX command, relay-log mirror,
 spot-only creates no QSO, actor + same-station rate limits,
 spotted badge), PSK Reporter rows (badge, heard-by/best-SNR,
 digital merge, needed-state badge, FT8 prefill mapping), mode
-classification, and the messenger dock backend (history +
-incremental fetch, bot/Javelina badges, chat-identical send
-row, logged-out/empty/500-byte rules, presence heartbeat with
-live-seat protection, absent-table degradation). Mode-chip
-classification also under node: `node tests/filter-test.js`.
+classification, and hunt chat rooms (Hunt HQ seeding, Sty
+isolation, send/history/incremental, room create/duplicate/
+rate-limit/cooldown, message+presence isolation, close
+permissions incl. roster-admin, settings defaults/bounds/
+persistence/rename/kill switch, 7-day archive + prune with
+backdated fixtures, housekeeping throttle, read-only DB
+degradation). Node: `node tests/filter-test.js` (mode chips)
+and `node tests/morse-test.js` (Listen encoding/timing/
+gating).
 Mock cluster only — no real node is ever contacted. API also smoke-tested end-to-end (login, CSRF
 reject, lookup, log+spot with relay disabled, undo) against a
 seeded demo DB.

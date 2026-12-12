@@ -1,10 +1,11 @@
 <?php
 // ============================================================
 // Flying Pigs Pork Hunt - database, session, hunt logic.
-// Read-only dashboard over the shared was.sqlite: awards log
-// (qsos), chat (presence/messages), spot page (spots /
-// external_spots). Creates NO tables of its own; every panel
-// degrades gracefully when its source tables are absent.
+// Dashboard over the shared was.sqlite: awards log (qsos),
+// spot page (spots / external_spots), plus Pork Hunt's own
+// chat rooms (hunt_rooms/hunt_messages/hunt_presence, lazy).
+// Every panel degrades gracefully when its tables are absent
+// or the DB is read-only.
 // Shares FPSESSION SSO with awards/chat/spot. PHP 7.4+.
 // ============================================================
 require_once __DIR__ . '/config.php';
@@ -413,30 +414,24 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
     return array($merged, $notes);
 }
 
-// --- Chat panel ------------------------------------------------
+// --- Chat panel (slim, in page flow) --------------------------
+// Hunt HQ presence summary; the dock does the real chatting.
 function fphunt_chat_panel(PDO $pdo, $now = null) {
     $now = $now === null ? time() : (int)$now;
-    $out = array('available' => false, 'presence' => array(), 'messages' => array());
-    if (!fphunt_table_exists($pdo, 'presence')
-        && !fphunt_table_exists($pdo, 'messages')) return $out;
+    $out = array('available' => false, 'enabled' => true,
+                 'presence' => array(), 'messages' => array(),
+                 'rooms' => array(),
+                 'room_name' => fphunt_chat_room_name($pdo));
+    if (!fphunt_chat_ensure($pdo, $now)) return $out;
+    $out['enabled'] = (bool)fphunt_chat_settings($pdo)['chat_enabled'];
+    if (!$out['enabled']) return $out;
     $out['available'] = true;
-    if (fphunt_table_exists($pdo, 'presence')) {
-        $since = $now - (int)FPHUNT_PRESENCE_SECONDS;
-        $s = $pdo->prepare("SELECT callsign,fpn,is_bot,is_javelina FROM presence
-            WHERE last_seen >= :since ORDER BY is_bot ASC, callsign ASC");
-        $s->execute(array(':since' => $since));
-        $out['presence'] = $s->fetchAll();
-    }
-    if (fphunt_table_exists($pdo, 'messages')) {
-        $s = $pdo->query("SELECT callsign,fpn,body,created_at FROM messages
-            ORDER BY id DESC LIMIT 5");
-        $out['messages'] = array_reverse($s->fetchAll());
-    }
+    $out['presence'] = fphunt_chat_presence($pdo, 1, $now);
+    $msgs = fphunt_chat_messages($pdo, 1, 0, 5, $now);
+    $out['messages'] = array_slice($msgs, -5);
+    $out['rooms'] = fphunt_chat_rooms($pdo, $now);
     return $out;
 }
-// Filter-chip class for a mode: 'CW' | 'SSB' (all voice) |
-// 'DIGI' (FT8/FT4/PSK/RTTY/...) | '' (unknown, All only).
-// Mirrors assets/mode-filter.js - keep in sync.
 function fphunt_mode_class($mode) {
     $m = strtoupper(trim((string)$mode));
     if ($m === 'CW') return 'CW';
@@ -453,153 +448,571 @@ function fphunt_age_text($ageMin, $leftMin) {
     return $ageMin . ' min ago';
 }
 
-// --- Sty messenger dock (text only, no Morse) -----------------
-// Same shared tables as the chat app (/chat/): messages
-// (id, fpn POSITIVE, callsign, body, created_at) and presence
-// (callsign PK, fpn, session_id, joined_at, last_seen,
-// last_active, is_bot, is_javelina). There is no Morse flag
-// column: a typed chat message is stored as plain body text
-// and the chat page keys it in Morse for those who want that.
-// Hunt-sent messages are therefore identical rows; the hunt
-// side simply never plays Morse. Length/trim rules match the
-// chat app exactly (trim, empty refused, 500-byte cap).
+// --- Hunt chat rooms (own rooms, NOT the Sty Morse chat) ----
+// Pork Hunt's dock is its own multi-room text messenger in the
+// shared was.sqlite: hunt_rooms / hunt_messages /
+// hunt_presence, created lazily on first use. Default room
+// (id 1, FPHUNT_CHAT_ROOM_NAME, "Hunt HQ") always exists and
+// cannot be closed. Logged-in members create public rooms
+// (no passwords/private rooms in v1); logged-out visitors
+// read Hunt HQ only. Presence = the room you're viewing.
+// Messages older than the retention setting (default 7
+// days) are pruned; idle non-default rooms auto-archive
+// after the archive setting (default 7 days, hidden, room
+// data retained) - both via throttled housekeeping on poll.
+// Admins adjust these on admin.php (hunt_settings table).
+// Creator
+// or a club admin can close a room sooner. The Sty Morse
+// chat (/chat/) is a separate room, linked from the dock.
 define('FPHUNT_CHAT_MAX_CHARS', 500);
 define('FPHUNT_CHAT_HISTORY', 50);
+define('FPHUNT_ROOM_NAME_MAX', 40);
+define('FPHUNT_ROOM_TOPIC_MAX', 80);
 
-function fphunt_chat_available(PDO $pdo) {
-    return fphunt_table_exists($pdo, 'messages');
-}
-// Presence list (fresh heartbeats only), chat-panel shape.
-function fphunt_chat_presence(PDO $pdo, $now = null) {
-    $now = $now === null ? time() : (int)$now;
-    if (!fphunt_table_exists($pdo, 'presence')) return array();
+function fphunt_chat_column_exists(PDO $pdo, $table, $col) {
     try {
-        $s = $pdo->prepare("SELECT callsign,fpn,is_bot,is_javelina
-            FROM presence WHERE last_seen >= :since
-            ORDER BY is_bot ASC, callsign ASC");
-        $s->execute(array(':since' => $now - (int)FPHUNT_PRESENCE_SECONDS));
-        return $s->fetchAll();
+        foreach ($pdo->query("PRAGMA table_info($table)") as $r) {
+            if ($r['name'] === $col) return true;
+        }
+    } catch (Exception $e) {}
+    return false;
+}
+// Create/seed hunt chat tables. Returns false when the DB is
+// read-only/absent so the dock degrades instead of crashing.
+// Handles a pre-room hunt_messages/hunt_presence defensively
+// (adds room_id); the Sty-dock version never deployed, so in
+// practice this is a fresh install.
+function fphunt_chat_ensure(PDO $pdo, $now = null) {
+    static $done = array();
+    $key = spl_object_hash($pdo);
+    if (isset($done[$key])) return $done[$key];
+    $now = $now === null ? time() : (int)$now;
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS hunt_rooms (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+            name_key TEXT NOT NULL UNIQUE, topic TEXT NOT NULL DEFAULT '',
+            creator_call TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL, last_activity INTEGER NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0)");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS hunt_messages (
+            id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL DEFAULT 1,
+            fpn INTEGER NOT NULL DEFAULT 0, callsign TEXT NOT NULL,
+            is_javelina INTEGER NOT NULL DEFAULT 0,
+            body TEXT NOT NULL, created_at INTEGER NOT NULL)");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS hunt_presence (
+            callsign TEXT PRIMARY KEY, room_id INTEGER NOT NULL DEFAULT 1,
+            fpn INTEGER NOT NULL DEFAULT 0,
+            is_javelina INTEGER NOT NULL DEFAULT 0,
+            session_id TEXT NOT NULL DEFAULT '',
+            joined_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+            last_active INTEGER NOT NULL)");
+        if (!fphunt_chat_column_exists($pdo, 'hunt_messages', 'room_id')) {
+            $pdo->exec("ALTER TABLE hunt_messages
+                ADD COLUMN room_id INTEGER NOT NULL DEFAULT 1");
+        }
+        if (!fphunt_chat_column_exists($pdo, 'hunt_presence', 'room_id')) {
+            $pdo->exec("ALTER TABLE hunt_presence
+                ADD COLUMN room_id INTEGER NOT NULL DEFAULT 1");
+        }
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_hunt_messages_room
+            ON hunt_messages(room_id, id)");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS hunt_settings (
+            key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        // Seed the default room (id 1). If a room with that name
+        // somehow exists under another id, leave it; id 1 wins
+        // as the default by is_default flag below.
+        $s = $pdo->prepare("INSERT OR IGNORE INTO hunt_rooms
+            (id,name,name_key,topic,creator_call,created_at,
+             last_activity,archived,is_default)
+            VALUES (1,:n,:k,'','',:t,:t,0,1)");
+        $roomName = fphunt_chat_settings($pdo)['room_name'];
+        $s->execute(array(':n'=>$roomName,
+            ':k'=>fphunt_room_name_key($roomName),
+            ':t'=>$now));
+        $done[$key] = true;
+    } catch (Exception $e) {
+        $done[$key] = false;
+    }
+    return $done[$key];
+}
+function fphunt_chat_available(PDO $pdo) {
+    return fphunt_table_exists($pdo, 'hunt_rooms')
+        && fphunt_table_exists($pdo, 'hunt_messages');
+}
+
+// --- Hunt chat settings (admin-adjustable, hunt_settings) ---
+// Factory defaults come from config.php constants; admins
+// override live on admin.php. Bounds enforced on read+write.
+function fphunt_chat_setting_bounds() {
+    return array(
+        'archive_days'   => array(1, 90),
+        'retention_days' => array(1, 90),
+        'max_rooms'      => array(1, 20),
+        'cooldown_min'   => array(0, 1440),
+        'max_msg_bytes'  => array(100, 2000),
+    );
+}
+function fphunt_chat_setting_defaults() {
+    return array(
+        'archive_days'   => (int)FPHUNT_ROOM_ARCHIVE_DAYS,
+        'retention_days' => (int)FPHUNT_CHAT_RETENTION_DAYS,
+        'max_rooms'      => (int)FPHUNT_ROOM_MAX_PER_CREATOR,
+        'cooldown_min'   => (int)FPHUNT_ROOM_CREATE_COOLDOWN_MIN,
+        'max_msg_bytes'  => (int)FPHUNT_CHAT_MAX_BYTES,
+        'chat_enabled'   => FPHUNT_CHAT_ENABLED ? 1 : 0,
+        'room_name'      => FPHUNT_CHAT_ROOM_NAME,
+    );
+}
+function fphunt_chat_settings(PDO $pdo, $forceReload = false) {
+    static $cache = array();
+    $key = spl_object_hash($pdo);
+    if (!$forceReload && isset($cache[$key])) return $cache[$key];
+    $out = fphunt_chat_setting_defaults();
+    if (fphunt_table_exists($pdo, 'hunt_settings')) {
+        try {
+            foreach ($pdo->query("SELECT key,value FROM hunt_settings")
+                     as $r) {
+                if (array_key_exists($r['key'], $out)) {
+                    $out[$r['key']] = $r['value'];
+                }
+            }
+        } catch (Exception $e) {}
+    }
+    foreach (fphunt_chat_setting_bounds() as $k => $b) {
+        $out[$k] = max($b[0], min($b[1], (int)$out[$k]));
+    }
+    $out['chat_enabled'] = !empty($out['chat_enabled'])
+        && $out['chat_enabled'] !== '0' ? 1 : 0;
+    $name = fphunt_room_clean_name($out['room_name']);
+    $out['room_name'] = $name !== '' ? $name : FPHUNT_CHAT_ROOM_NAME;
+    $cache[$key] = $out;
+    return $out;
+}
+function fphunt_chat_room_name(PDO $pdo) {
+    return fphunt_chat_settings($pdo)['room_name'];
+}
+// Save settings (admin only). $in: partial key=>value map;
+// unknown keys ignored, numbers clamped to bounds, room name
+// sanitised + applied to the default room row. Immediate.
+function fphunt_chat_save_settings(PDO $pdo, $user, $in, $now = null) {
+    if (!$user) return array('logged_out', 'Log in first.');
+    if (!fphunt_chat_is_admin($pdo, $user)) {
+        return array('forbidden', 'Admins only.');
+    }
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_ensure($pdo, $now)) {
+        return array('unavailable', 'Chat tables unavailable (read-only DB?).');
+    }
+    $cur = fphunt_chat_settings($pdo);
+    $next = $cur;
+    foreach (fphunt_chat_setting_bounds() as $k => $b) {
+        if (isset($in[$k]) && is_numeric($in[$k])) {
+            $next[$k] = max($b[0], min($b[1], (int)$in[$k]));
+        }
+    }
+    if (isset($in['chat_enabled'])) {
+        $next['chat_enabled'] = !empty($in['chat_enabled'])
+            && $in['chat_enabled'] !== '0' ? 1 : 0;
+    }
+    if (isset($in['room_name'])) {
+        $name = fphunt_room_clean_name($in['room_name']);
+        if ($name === '') {
+            return array('bad_name', 'Default room name needs 2-'
+                . FPHUNT_ROOM_NAME_MAX . ' plain characters.');
+        }
+        $next['room_name'] = $name;
+    }
+    try {
+        if ($next['room_name'] !== $cur['room_name']) {
+            $s = $pdo->prepare("SELECT id FROM hunt_rooms
+                WHERE name_key=:k AND archived=0 AND id<>1");
+            $s->execute(array(':k'=>fphunt_room_name_key($next['room_name'])));
+            if ($s->fetch()) {
+                return array('duplicate', 'Another active room is '
+                    . 'already named "' . $next['room_name'] . '".');
+            }
+            $pdo->prepare("UPDATE hunt_rooms SET name=:n, name_key=:k
+                WHERE id=1")->execute(array(':n'=>$next['room_name'],
+                ':k'=>fphunt_room_name_key($next['room_name'])));
+        }
+        $stmt = $pdo->prepare("INSERT INTO hunt_settings (key,value)
+            VALUES (:k,:v) ON CONFLICT(key) DO UPDATE SET value=:v");
+        foreach ($next as $k => $v) {
+            $stmt->execute(array(':k'=>$k, ':v'=>(string)$v));
+        }
+    } catch (Exception $e) {
+        return array('error', 'Settings could not be saved.');
+    }
+    fphunt_chat_settings($pdo, true);
+    // New retention/archive windows apply right away.
+    fphunt_chat_housekeeping($pdo, $now, true);
+    return array('saved', 'Chat settings saved.');
+}
+// Opportunistic housekeeping, throttled to hourly via a
+// hunt_settings stamp: archive idle rooms, prune messages
+// past retention, drop day-old presence rows.
+function fphunt_chat_housekeeping(PDO $pdo, $now = null, $force = false) {
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_available($pdo)
+        || !fphunt_table_exists($pdo, 'hunt_settings')) return false;
+    try {
+        if (!$force) {
+            $s = $pdo->prepare("SELECT value FROM hunt_settings
+                WHERE key='_last_housekeeping'");
+            $s->execute();
+            $r = $s->fetch();
+            if ($r && (int)$r['value'] > $now - 3600) return false;
+        }
+        $set = fphunt_chat_settings($pdo);
+        $cut = $now - $set['archive_days'] * 86400;
+        $fresh = $now - (int)FPHUNT_PRESENCE_SECONDS;
+        $stale = $pdo->prepare("SELECT id,name_key FROM hunt_rooms
+            WHERE is_default=0 AND archived=0 AND last_activity < :cut
+              AND id NOT IN (SELECT room_id FROM hunt_presence
+                             WHERE last_seen >= :fresh)");
+        $stale->execute(array(':cut'=>$cut, ':fresh'=>$fresh));
+        foreach ($stale->fetchAll() as $r) {
+            $pdo->prepare("UPDATE hunt_rooms SET archived=1,
+                name_key=:k WHERE id=:id")
+                ->execute(array(':k'=>$r['name_key'] . '#archived#'
+                    . (int)$r['id'], ':id'=>(int)$r['id']));
+            $pdo->prepare("UPDATE hunt_presence SET room_id=1
+                WHERE room_id=:id")->execute(array(':id'=>(int)$r['id']));
+        }
+        $pdo->prepare("DELETE FROM hunt_messages
+            WHERE created_at < :cut")
+            ->execute(array(':cut'=>$now - $set['retention_days'] * 86400));
+        $pdo->prepare("DELETE FROM hunt_presence
+            WHERE last_seen < :cut")
+            ->execute(array(':cut'=>$now - 86400));
+        $pdo->prepare("INSERT INTO hunt_settings (key,value)
+            VALUES ('_last_housekeeping',:v)
+            ON CONFLICT(key) DO UPDATE SET value=:v")
+            ->execute(array(':v'=>(string)$now));
+        return true;
+    } catch (Exception $e) { return false; }
+}
+function fphunt_room_name_key($name) {
+    return strtolower(trim(preg_replace('/\s+/', ' ', (string)$name)));
+}
+// Sanitise a room name: plain text, collapsed spaces, capped.
+// Returns '' when unusable.
+function fphunt_room_clean_name($name) {
+    $name = trim(preg_replace('/\s+/', ' ',
+        str_replace("\0", '', (string)$name)));
+    $name = trim(preg_replace('/[<>\x00-\x1F\x7F]/u', '', $name));
+    if (strlen($name) > FPHUNT_ROOM_NAME_MAX) {
+        $name = rtrim(substr($name, 0, FPHUNT_ROOM_NAME_MAX));
+    }
+    return strlen($name) >= 2 ? $name : '';
+}
+function fphunt_room_clean_topic($topic) {
+    $topic = trim(preg_replace('/\s+/', ' ',
+        str_replace("\0", '', (string)$topic)));
+    $topic = trim(preg_replace('/[<>\x00-\x1F\x7F]/u', '', $topic));
+    if (strlen($topic) > FPHUNT_ROOM_TOPIC_MAX) {
+        $topic = rtrim(substr($topic, 0, FPHUNT_ROOM_TOPIC_MAX));
+    }
+    return $topic;
+}
+function fphunt_chat_is_admin(PDO $pdo, $user) {
+    // Same identity as awards/spot: config callsign+FP# pairs,
+    // or the roster super/is_admin flag (KF8FCC via roster).
+    if (!$user || $user['is_javelina']) return false;
+    foreach (unserialize(FPHUNT_ADMINS) as $pair) {
+        if ($pair[0] === $user['call']
+            && (int)$pair[1] === (int)$user['fpn']) return true;
+    }
+    $m = fphunt_lookup_member($pdo, $user['call'], $user['fpn']);
+    if (!$m) return false;
+    return (isset($m['is_admin']) && (int)$m['is_admin'] === 1)
+        || (isset($m['super']) && (int)$m['super'] === 1);
+}
+// List active rooms with presence count + latest message id
+// (client derives per-room unread from its last-read ids).
+// Idle-room archiving happens in throttled housekeeping.
+function fphunt_chat_rooms(PDO $pdo, $now = null) {
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_ensure($pdo, $now)) return array();
+    fphunt_chat_housekeeping($pdo, $now);
+    try {
+        $fresh = $now - (int)FPHUNT_PRESENCE_SECONDS;
+        $s = $pdo->prepare("SELECT r.id,r.name,r.topic,r.creator_call,
+                r.is_default,r.last_activity,
+                (SELECT COUNT(*) FROM hunt_presence p
+                  WHERE p.room_id=r.id AND p.last_seen >= :fresh)
+                    AS presence_count,
+                COALESCE((SELECT MAX(m.id) FROM hunt_messages m
+                  WHERE m.room_id=r.id),0) AS last_msg_id
+            FROM hunt_rooms r WHERE r.archived=0
+            ORDER BY r.is_default DESC, r.last_activity DESC, r.name ASC");
+        $s->execute(array(':fresh'=>$fresh));
+        $rooms = array();
+        foreach ($s->fetchAll() as $r) {
+            $rooms[] = array('id'=>(int)$r['id'], 'name'=>$r['name'],
+                'topic'=>$r['topic'], 'creator'=>$r['creator_call'],
+                'is_default'=>(bool)(int)$r['is_default'],
+                'presence_count'=>(int)$r['presence_count'],
+                'last_msg_id'=>(int)$r['last_msg_id']);
+        }
+        return $rooms;
+    } catch (Exception $e) { return array(); }
+}
+function fphunt_chat_room(PDO $pdo, $roomId, $now = null) {
+    foreach (fphunt_chat_rooms($pdo, $now) as $r) {
+        if ($r['id'] === (int)$roomId) return $r;
+    }
+    return null;
+}
+// Create a public room. Returns [status, roomOrError].
+function fphunt_chat_create_room(PDO $pdo, $user, $name, $topic,
+                                 $now = null) {
+    if (!$user) return array('logged_out', 'Log in to create a room.');
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_ensure($pdo, $now)) {
+        return array('unavailable', 'Chat is unavailable right now.');
+    }
+    $name = fphunt_room_clean_name($name);
+    if ($name === '') {
+        return array('bad_name', 'Room name needs 2-'
+            . FPHUNT_ROOM_NAME_MAX . ' plain characters.');
+    }
+    $topic = fphunt_room_clean_topic($topic);
+    $set = fphunt_chat_settings($pdo);
+    if (!$set['chat_enabled']) {
+        return array('disabled', 'Hunt chat is switched off right now.');
+    }
+    try {
+        $s = $pdo->prepare("SELECT id FROM hunt_rooms
+            WHERE name_key=:k AND archived=0");
+        $s->execute(array(':k'=>fphunt_room_name_key($name)));
+        if ($s->fetch()) {
+            return array('duplicate', 'A room named "' . $name
+                . '" already exists - join that one.');
+        }
+        $s = $pdo->prepare("SELECT COUNT(*) AS n,
+                COALESCE(MAX(created_at),0) AS last_created
+            FROM hunt_rooms WHERE creator_call=:c AND archived=0
+              AND is_default=0");
+        $s->execute(array(':c'=>$user['call']));
+        $r = $s->fetch();
+        if ((int)$r['n'] >= $set['max_rooms']) {
+            return array('rate_limit', 'You already have '
+                . $set['max_rooms']
+                . ' active rooms - close one first.');
+        }
+        $cool = $set['cooldown_min'] * 60;
+        if ($cool > 0 && (int)$r['last_created'] > $now - $cool
+            && (int)$r['last_created'] <= $now) {
+            return array('rate_limit', 'Slow down a touch - one new '
+                . 'room every ' . $set['cooldown_min'] . ' minutes.');
+        }
+        $pdo->prepare("INSERT INTO hunt_rooms
+            (name,name_key,topic,creator_call,created_at,
+             last_activity,archived,is_default)
+            VALUES (:n,:k,:t,:c,:now,:now,0,0)")
+            ->execute(array(':n'=>$name,
+                ':k'=>fphunt_room_name_key($name), ':t'=>$topic,
+                ':c'=>$user['call'], ':now'=>$now));
+        $id = (int)$pdo->lastInsertId();
+    } catch (Exception $e) {
+        return array('error', 'Room could not be created.');
+    }
+    return array('created', fphunt_chat_room($pdo, $id, $now));
+}
+// Close (archive) a room: creator or admin; default room
+// undeletable. Data retained, name freed. [status, message]
+function fphunt_chat_close_room(PDO $pdo, $user, $roomId, $now = null) {
+    if (!$user) return array('logged_out', 'Log in first.');
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_ensure($pdo, $now)) {
+        return array('unavailable', 'Chat is unavailable right now.');
+    }
+    try {
+        $s = $pdo->prepare("SELECT * FROM hunt_rooms WHERE id=:id");
+        $s->execute(array(':id'=>(int)$roomId));
+        $room = $s->fetch();
+        if (!$room || (int)$room['archived'] === 1) {
+            return array('not_found', 'That room is already gone.');
+        }
+        if ((int)$room['is_default'] === 1 || (int)$room['id'] === 1) {
+            return array('default', fphunt_chat_room_name($pdo)
+                . ' is the home room - it cannot be closed.');
+        }
+        if ($room['creator_call'] !== $user['call']
+            && !fphunt_chat_is_admin($pdo, $user)) {
+            return array('forbidden',
+                'Only the room creator or a club admin can close it.');
+        }
+        $pdo->prepare("UPDATE hunt_rooms SET archived=1, name_key=:k
+            WHERE id=:id")
+            ->execute(array(':k'=>$room['name_key'] . '#archived#'
+                . (int)$room['id'], ':id'=>(int)$room['id']));
+        // Anyone viewing it falls back to Hunt HQ next poll.
+        $pdo->prepare("UPDATE hunt_presence SET room_id=1
+            WHERE room_id=:id")->execute(array(':id'=>(int)$room['id']));
+    } catch (Exception $e) {
+        return array('error', 'Room could not be closed.');
+    }
+    return array('closed', 'Room "' . $room['name'] . '" closed.');
+}
+// Presence list for one room (fresh heartbeats only).
+function fphunt_chat_presence(PDO $pdo, $roomId = 1, $now = null) {
+    $now = $now === null ? time() : (int)$now;
+    if (!fphunt_table_exists($pdo, 'hunt_presence')) return array();
+    try {
+        $s = $pdo->prepare("SELECT callsign,fpn,is_javelina
+            FROM hunt_presence WHERE room_id=:r AND last_seen >= :since
+            ORDER BY callsign ASC");
+        $s->execute(array(':r'=>(int)$roomId,
+            ':since'=>$now - (int)FPHUNT_PRESENCE_SECONDS));
+        $out = array();
+        foreach ($s->fetchAll() as $r) {
+            $out[] = array('callsign'=>$r['callsign'],
+                'fpn'=>(int)$r['fpn'],
+                'is_javelina'=>(bool)(int)$r['is_javelina'],
+                'is_bot'=>false);
+        }
+        return $out;
     } catch (Exception $e) { return array(); }
 }
 function fphunt_chat_shape($r) {
     return array(
         'id' => (int)$r['id'],
+        'room_id' => isset($r['room_id']) ? (int)$r['room_id'] : 1,
         'call' => $r['callsign'],
         'fpn' => (int)$r['fpn'],
         'body' => $r['body'],
         'created_at' => (int)$r['created_at'],
-        'is_bot' => !empty($r['is_bot']),
-        // fpn 0 = Javelina (or club station); presence flag wins.
+        'is_bot' => false,
         'is_javelina' => !empty($r['is_javelina'])
             || ((int)$r['fpn'] === 0 && $r['callsign'] !== 'W8PIG'),
     );
 }
-// Incremental fetch: $after = 0 returns the latest history
-// page; otherwise messages with id > $after, oldest first.
-function fphunt_chat_messages(PDO $pdo, $after = 0, $limit = 200) {
-    if (!fphunt_chat_available($pdo)) return array();
+// Incremental fetch for one room: $after = 0 returns the
+// latest history page; otherwise id > $after, oldest first.
+// Only the retention window is shown.
+function fphunt_chat_messages(PDO $pdo, $roomId = 1, $after = 0,
+                              $limit = 200, $now = null) {
+    if (!fphunt_table_exists($pdo, 'hunt_messages')) return array();
+    $now = $now === null ? time() : (int)$now;
     $after = max(0, (int)$after);
-    $join = fphunt_table_exists($pdo, 'presence')
-        ? "LEFT JOIN presence p ON p.callsign = m.callsign AND p.fpn = m.fpn"
-        : "";
-    $botCol = $join !== '' ? "p.is_bot, p.is_javelina" : "0 AS is_bot, 0 AS is_javelina";
+    $since = $now - fphunt_chat_settings($pdo)['retention_days'] * 86400;
     try {
         if ($after === 0) {
-            $s = $pdo->prepare("SELECT m.id,m.callsign,m.fpn,m.body,
-                m.created_at,$botCol FROM messages m $join
-                ORDER BY m.id DESC LIMIT :n");
-            $s->bindValue(':n', FPHUNT_CHAT_HISTORY, PDO::PARAM_INT);
+            $n = $limit > 0 && $limit < FPHUNT_CHAT_HISTORY
+                ? (int)$limit : FPHUNT_CHAT_HISTORY;
+            $s = $pdo->prepare("SELECT id,room_id,callsign,fpn,
+                is_javelina,body,created_at FROM hunt_messages
+                WHERE room_id=:r AND created_at >= :since
+                ORDER BY id DESC LIMIT :n");
+            $s->bindValue(':r', (int)$roomId, PDO::PARAM_INT);
+            $s->bindValue(':since', $since, PDO::PARAM_INT);
+            $s->bindValue(':n', $n, PDO::PARAM_INT);
             $s->execute();
             $rows = array_reverse($s->fetchAll());
         } else {
-            $s = $pdo->prepare("SELECT m.id,m.callsign,m.fpn,m.body,
-                m.created_at,$botCol FROM messages m $join
-                WHERE m.id > :a ORDER BY m.id ASC LIMIT :n");
+            $s = $pdo->prepare("SELECT id,room_id,callsign,fpn,
+                is_javelina,body,created_at FROM hunt_messages
+                WHERE room_id=:r AND id > :a AND created_at >= :since
+                ORDER BY id ASC LIMIT :n");
+            $s->bindValue(':r', (int)$roomId, PDO::PARAM_INT);
             $s->bindValue(':a', $after, PDO::PARAM_INT);
-            $s->bindValue(':n', max(1, min(200, (int)$limit)), PDO::PARAM_INT);
+            $s->bindValue(':since', $since, PDO::PARAM_INT);
+            $s->bindValue(':n', max(1, min(200, (int)$limit)),
+                PDO::PARAM_INT);
             $s->execute();
             $rows = $s->fetchAll();
         }
     } catch (Exception $e) { return array(); }
     return array_map('fphunt_chat_shape', $rows);
 }
-// Heartbeat: a logged-in hunt viewer counts as present in the
-// Sty, with the chat app's semantics (last_seen = browser
-// open, last_active = real interaction). One seat per
-// callsign: if another live session holds the seat (e.g. the
-// chat open on their phone), hunt does NOT steal it - they
-// are already shown present via that session, and stealing
-// would boot their chat tab. Same session (same browser,
-// FPSESSION) updates in place. Returns true if present.
-function fphunt_chat_heartbeat(PDO $pdo, $user, $active = false,
-                               $now = null, $sessionId = null) {
-    if (!$user || !fphunt_table_exists($pdo, 'presence')) return false;
+// Heartbeat: present in the room being viewed (one room per
+// member; switching rooms moves the seat). No Sty seat is
+// touched - hunt rooms are separate from /chat/.
+function fphunt_chat_heartbeat(PDO $pdo, $user, $roomId = 1,
+                               $active = false, $now = null,
+                               $sessionId = null) {
+    if (!$user) return false;
     $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_ensure($pdo, $now)) return false;
+    if (!fphunt_chat_room($pdo, (int)$roomId, $now)) $roomId = 1;
     if ($sessionId === null) {
         if (session_status() !== PHP_SESSION_ACTIVE && !headers_sent()) {
             fphunt_session_start();
         }
         $sessionId = session_id();
     }
+    $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
     try {
-        $s = $pdo->prepare("SELECT session_id,last_seen,is_bot
-            FROM presence WHERE callsign = :c");
-        $s->execute(array(':c' => $user['call']));
+        $s = $pdo->prepare("SELECT joined_at FROM hunt_presence
+            WHERE callsign=:c");
+        $s->execute(array(':c'=>$user['call']));
         $row = $s->fetch();
-        if ($row && (int)$row['is_bot'] === 0
-            && $row['session_id'] !== '' && $row['session_id'] !== $sessionId
-            && ($now - (int)$row['last_seen']) < 120) {
-            return true; // live seat elsewhere; don't steal it
-        }
-        $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
         if ($row) {
             $sql = $active
-                ? "UPDATE presence SET fpn=:f, session_id=:s,
-                     last_seen=:t, last_active=:t, is_bot=0, is_javelina=:j
-                   WHERE callsign=:c"
-                : "UPDATE presence SET fpn=:f, session_id=:s,
-                     last_seen=:t, is_bot=0, is_javelina=:j
+                ? "UPDATE hunt_presence SET room_id=:r, fpn=:f,
+                     is_javelina=:j, session_id=:s, last_seen=:t,
+                     last_active=:t WHERE callsign=:c"
+                : "UPDATE hunt_presence SET room_id=:r, fpn=:f,
+                     is_javelina=:j, session_id=:s, last_seen=:t
                    WHERE callsign=:c";
-            $pdo->prepare($sql)->execute(array(':f'=>$fpn, ':s'=>$sessionId,
-                ':t'=>$now, ':j'=>$user['is_javelina'] ? 1 : 0,
-                ':c'=>$user['call']));
+            $pdo->prepare($sql)->execute(array(':r'=>(int)$roomId,
+                ':f'=>$fpn, ':j'=>$user['is_javelina'] ? 1 : 0,
+                ':s'=>$sessionId, ':t'=>$now, ':c'=>$user['call']));
         } else {
-            $pdo->prepare("INSERT INTO presence (callsign,fpn,session_id,
-                joined_at,last_seen,last_active,is_bot,is_javelina)
-                VALUES (:c,:f,:s,:t,:t,:t,0,:j)")
-                ->execute(array(':c'=>$user['call'], ':f'=>$fpn,
-                    ':s'=>$sessionId, ':t'=>$now,
-                    ':j'=>$user['is_javelina'] ? 1 : 0));
+            $pdo->prepare("INSERT INTO hunt_presence
+                (callsign,room_id,fpn,is_javelina,session_id,
+                 joined_at,last_seen,last_active)
+                VALUES (:c,:r,:f,:j,:s,:t,:t,:t)")
+                ->execute(array(':c'=>$user['call'],
+                    ':r'=>(int)$roomId, ':f'=>$fpn,
+                    ':j'=>$user['is_javelina'] ? 1 : 0,
+                    ':s'=>$sessionId, ':t'=>$now));
         }
         return true;
     } catch (Exception $e) { return false; }
 }
-// Send a plain-text message exactly as the chat app stores a
-// typed one. Returns [status, messageRowOrError].
-function fphunt_chat_send(PDO $pdo, $user, $body, $now = null) {
+// Send a plain-text message to a room. [status, rowOrError]
+function fphunt_chat_send(PDO $pdo, $user, $roomId, $body, $now = null) {
     if (!$user) return array('logged_out', 'Log in to chat.');
-    if (!fphunt_chat_available($pdo)) {
-        return array('unavailable', 'Chat tables not found yet.');
-    }
     $now = $now === null ? time() : (int)$now;
+    if (!fphunt_chat_ensure($pdo, $now)) {
+        return array('unavailable', 'Chat is unavailable right now.');
+    }
+    $set = fphunt_chat_settings($pdo);
+    if (!$set['chat_enabled']) {
+        return array('disabled', 'Hunt chat is switched off right now.');
+    }
+    if (!fphunt_chat_room($pdo, (int)$roomId, $now)) {
+        return array('not_found', 'That room is gone - back to '
+            . fphunt_chat_room_name($pdo) . '.');
+    }
     $body = trim(str_replace("\0", '', (string)$body));
     if ($body === '') return array('empty', 'Type a message first.');
-    if (strlen($body) > FPHUNT_CHAT_MAX_CHARS) {
-        $body = substr($body, 0, FPHUNT_CHAT_MAX_CHARS);
+    if (strlen($body) > $set['max_msg_bytes']) {
+        $body = substr($body, 0, $set['max_msg_bytes']);
     }
     $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
     try {
-        $pdo->prepare("INSERT INTO messages (fpn,callsign,body,created_at)
-            VALUES (:f,:c,:b,:t)")
-            ->execute(array(':f'=>$fpn, ':c'=>$user['call'],
+        $pdo->prepare("INSERT INTO hunt_messages
+            (room_id,fpn,callsign,is_javelina,body,created_at)
+            VALUES (:r,:f,:c,:j,:b,:t)")
+            ->execute(array(':r'=>(int)$roomId, ':f'=>$fpn,
+                ':c'=>$user['call'],
+                ':j'=>$user['is_javelina'] ? 1 : 0,
                 ':b'=>$body, ':t'=>$now));
+        $pdo->prepare("UPDATE hunt_rooms SET last_activity=:t
+            WHERE id=:r")->execute(array(':t'=>$now,
+                ':r'=>(int)$roomId));
     } catch (Exception $e) {
         return array('error', 'Message could not be saved.');
     }
     $id = (int)$pdo->lastInsertId();
-    fphunt_chat_heartbeat($pdo, $user, true, $now);
+    fphunt_chat_heartbeat($pdo, $user, (int)$roomId, true, $now);
     return array('sent', fphunt_chat_shape(array(
-        'id'=>$id, 'callsign'=>$user['call'], 'fpn'=>$fpn,
-        'body'=>$body, 'created_at'=>$now,
-        'is_bot'=>0, 'is_javelina'=>$user['is_javelina'] ? 1 : 0)));
+        'id'=>$id, 'room_id'=>(int)$roomId, 'callsign'=>$user['call'],
+        'fpn'=>$fpn, 'body'=>$body, 'created_at'=>$now,
+        'is_javelina'=>$user['is_javelina'] ? 1 : 0)));
 }

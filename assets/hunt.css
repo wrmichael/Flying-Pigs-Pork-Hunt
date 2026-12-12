@@ -176,7 +176,7 @@ form.hunt-form label.check input{width:auto}
 .filter-chips{margin:6px 0}
 .filter-chips:empty{display:none}
 
-/* --- Sty messenger dock (fixed, text only) --- */
+/* --- Hunt chat dock (fixed, own rooms, opt-in Listen) --- */
 .chat-dock{position:fixed;right:16px;bottom:0;z-index:55;width:min(360px,calc(100vw - 24px));
   background:var(--panel);border:1px solid var(--line);border-bottom:none;
   border-radius:12px 12px 0 0;box-shadow:0 -4px 24px rgba(0,0,0,.25);
@@ -219,3 +219,20 @@ form.hunt-form label.check input{width:auto}
 .banner{padding:8px 4px 2px;gap:10px}
 .banner h1{font-size:1.25rem}
 .banner .tagline{font-size:.88rem;margin:0}
+
+/* Room selector / create / Listen (compact) */
+.dock-room{flex:1;min-width:0;font:inherit;font-size:.9rem;padding:4px 6px;
+  border:1px solid var(--line);border-radius:8px;background:#fff}
+.dock-listen.primary{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+.dock-listen-bar{display:flex;align-items:center;gap:10px;padding:5px 10px;
+  border-bottom:1px solid var(--line);font-size:.85rem}
+.dock-listen-bar input[type=range]{width:110px;vertical-align:middle}
+.dock-create{display:flex;flex-direction:column;gap:6px;padding:8px 10px;
+  border-bottom:1px solid var(--line)}
+.dock-create input{font:inherit;font-size:.9rem;padding:7px 8px;
+  border:1px solid var(--line);border-radius:8px;width:100%}
+.dock-create-btns{display:flex;gap:6px;flex-wrap:wrap}
+.dock-subhead{display:flex;align-items:center;gap:8px;padding:4px 10px;
+  border-bottom:1px solid var(--line);font-size:.82rem}
+.dock-full{white-space:nowrap}
+.dock-replay{padding:0 6px;font-size:.7rem;line-height:1.5;vertical-align:middle}

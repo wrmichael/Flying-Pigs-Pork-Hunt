@@ -1,5 +1,5 @@
 // Pork Hunt: splash + polling + real-time log / spot-'em +
-// mode/band filters + Sty messenger dock (text only, no Morse).
+// mode/band filters + hunt chat dock (own rooms, opt-in Morse Listen).
 (function () {
   var splash = document.getElementById('splash');
   var KEY = 'fphunt_splash_seen';
@@ -251,14 +251,14 @@
     var el = document.getElementById('chatPanel');
     if (!el || !data.chat.available) return;
     if (!data.chat.presence.length) {
-      el.innerHTML = '<p class="empty">Nobody in the Sty right now.</p>';
+      el.innerHTML = '<p class="empty">Nobody in '
+        + esc(window.FPHUNT_ROOM_NAME || 'Hunt HQ') + ' right now.</p>';
       return;
     }
     el.innerHTML = '<div class="chips">'
       + data.chat.presence.map(function (p) {
           var h = '<span class="chip">' + esc(p.callsign);
-          if (+p.is_bot) h += ' <span class="badge">BOT</span>';
-          else if (+p.is_javelina) h += ' <span class="badge">Javelina</span>';
+          if (+p.is_javelina) h += ' <span class="badge">Javelina</span>';
           return h + '</span>';
         }).join('')
       + '</div>';
@@ -462,10 +462,14 @@
   setInterval(poll, secs * 1000);
 
 
-  // --- Sty messenger dock (text only, no Morse) --------------
-  // Fixed dock over the shared chat tables: messages sent here
-  // appear in /chat/ and vice versa. Incremental polling
-  // (since-id): ~5s open, ~20s closed (unread badge only).
+  // --- Hunt chat dock: own rooms + optional Morse Listen ----
+  // Fixed dock over Pork Hunt's own hunt_rooms/hunt_messages
+  // (NOT the Sty Morse chat - that's a separate room, linked).
+  // Room selector with per-room presence/unread, create-room
+  // form, incremental polling (~5s open, ~20s closed). Listen
+  // (default OFF, persisted) keys new messages in the current
+  // room as "DE CALLSIGN message" via WebAudio, one at a
+  // time; text always stays visible.
   var dock = document.getElementById('chatDock');
   if (dock) {
     var dockBar = document.getElementById('dockBar');
@@ -474,18 +478,48 @@
     var dockUnreadEl = document.getElementById('dockUnread');
     var dockPresenceEl = document.getElementById('dockPresence');
     var dockWhoEl = document.getElementById('dockWho');
-    var dockOpen = false;
-    try { dockOpen = localStorage.getItem('fphunt_dock_open') === '1'; } catch (e) {}
-    var dockLastId = 0, dockUnread = 0, dockLoaded = false;
-    var dockTimer = null, dockActive = false;
+    var dockRoomSel = document.getElementById('dockRoom');
+    var dockRoomTitle = document.getElementById('dockRoomTitle');
+    var loggedIn = !!window.FPHUNT_LOGGED_IN;
+    var ownCall = window.FPHUNT_USER_CALL || '';
+    var dockOpen = false, dockRoom = 1;
+    var lastRead = {}; // roomId -> last message id seen
+    try {
+      dockOpen = localStorage.getItem('fphunt_dock_open') === '1';
+      if (loggedIn) {
+        dockRoom = parseInt(localStorage.getItem('fphunt_dock_room'), 10) || 1;
+      }
+      lastRead = JSON.parse(localStorage.getItem('fphunt_dock_read') || '{}');
+    } catch (e) {}
+    var dockLastId = 0, dockLoaded = false, dockRooms = [];
+    var dockTimer = null, dockActive = false, dockCanClose = false;
+    function saveRead() {
+      try { localStorage.setItem('fphunt_dock_read',
+        JSON.stringify(lastRead)); } catch (e) {}
+    }
+    function roomUnread(r) {
+      if (r.id === dockRoom && dockOpen) return 0;
+      var seen = lastRead[r.id] || 0;
+      // last_msg_id only tells us "something new", not a count;
+      // show a dot-count of 1+ via presence of newer id. Exact
+      // counts accumulate client-side below (dockUnreadByRoom).
+      return dockUnreadByRoom[r.id] || (r.last_msg_id > seen && seen > 0 ? 1 : 0);
+    }
+    var dockUnreadByRoom = {};
+    function totalUnread() {
+      return dockRooms.reduce(function (sum, r) {
+        return sum + roomUnread(r);
+      }, 0);
+    }
     function dockAtBottom() {
       return dockMsgs.scrollHeight - dockMsgs.scrollTop
         - dockMsgs.clientHeight < 40;
     }
     function dockScrollBottom() { dockMsgs.scrollTop = dockMsgs.scrollHeight; }
     function dockBadge() {
-      dockUnreadEl.hidden = dockUnread === 0;
-      dockUnreadEl.textContent = dockUnread > 99 ? '99+' : dockUnread;
+      var n = totalUnread();
+      dockUnreadEl.hidden = n === 0;
+      dockUnreadEl.textContent = n > 99 ? '99+' : n;
     }
     function dockSetOpen(open, focus) {
       dockOpen = open;
@@ -495,19 +529,52 @@
       document.getElementById('dockToggle').textContent = open ? '▼' : '▲';
       try { localStorage.setItem('fphunt_dock_open', open ? '1' : '0'); } catch (e) {}
       if (open) {
-        dockUnread = 0; dockBadge();
-        dockScrollBottom();
+        dockUnreadByRoom[dockRoom] = 0;
+        if (dockLastId) { lastRead[dockRoom] = dockLastId; saveRead(); }
+        dockBadge(); renderRoomOptions(); dockScrollBottom();
         var input = document.getElementById('dockInput');
         if (focus && input) input.focus();
       }
       dockSchedule();
     }
+    function currentRoom() {
+      for (var i = 0; i < dockRooms.length; i++) {
+        if (dockRooms[i].id === dockRoom) return dockRooms[i];
+      }
+      return null;
+    }
+    function renderRoomOptions() {
+      var r = currentRoom();
+      if (dockRoomTitle) {
+        dockRoomTitle.textContent = r ? r.name
+          : (window.FPHUNT_ROOM_NAME || 'Hunt HQ');
+      }
+      if (!dockRoomSel) return;
+      var html = dockRooms.map(function (rm) {
+        var label = rm.name;
+        if (rm.presence_count) label += ' (' + rm.presence_count + ' here)';
+        var un = roomUnread(rm);
+        if (un) label += ' •' + un;
+        return '<option value="' + rm.id + '"'
+          + (rm.id === dockRoom ? ' selected' : '') + '>'
+          + esc(label) + '</option>';
+      }).join('');
+      if (html && dockRoomSel.innerHTML !== html) {
+        dockRoomSel.innerHTML = html;
+      }
+      dockRoomSel.value = String(dockRoom);
+      var closeBtn = document.getElementById('dockCloseRoom');
+      if (closeBtn) closeBtn.hidden = !dockCanClose;
+    }
     function dockPresenceText(presence) {
       var names = (presence || []).map(function (p) { return p.callsign; });
+      var r = currentRoom();
       dockPresenceEl.textContent = names.length
         ? names.length + ' here' : 'quiet right now';
       dockWhoEl.textContent = names.length
-        ? 'In the Sty: ' + names.join(', ') : 'Nobody in the Sty yet';
+        ? 'In ' + (r ? r.name : 'the room') + ': ' + names.join(', ')
+        : 'Nobody here yet';
+      if (r && r.topic) dockWhoEl.textContent += ' — ' + r.topic;
       dockWhoEl.title = dockWhoEl.textContent;
     }
     function dockAppend(msgs, initial) {
@@ -528,35 +595,68 @@
         var when = ('0' + t.getUTCHours()).slice(-2) + ':'
           + ('0' + t.getUTCMinutes()).slice(-2) + 'Z';
         var badges = '';
-        if (m.is_bot) badges = ' <span class="badge">BOT</span>';
-        else if (m.is_javelina) badges = ' <span class="badge">Javelina</span>';
+        if (m.is_javelina) badges = ' <span class="badge">Javelina</span>';
         else if (m.fpn > 0) badges = ' <span class="dim">FP-' + m.fpn + '</span>';
         var div = document.createElement('div');
         div.className = 'dock-msg';
         div.innerHTML = '<span class="who">' + esc(m.call) + '</span>' + badges
-          + ' <span class="when">' + when + '</span><br>' + esc(m.body);
+          + ' <span class="when">' + when + '</span> '
+          + '<button type="button" class="mini dock-replay" title="Hear in Morse">▶</button>'
+          + '<br>' + esc(m.body);
+        div.querySelector('.dock-replay').addEventListener('click', function () {
+          keyMessage(m, true);
+        });
         dockMsgs.appendChild(div);
+        if (window.FPMorse && window.FPMorse.shouldKey(m, {
+            listen: listenOn, initial: initial, ownCall: ownCall})) {
+          keyMessage(m, false);
+        }
       });
       dockLoaded = true;
+      lastRead[dockRoom] = dockLastId; saveRead();
       if (stick) {
         dockScrollBottom();
-        if (dockOpen) { dockUnread = 0; dockBadge(); }
+        if (dockOpen) { dockUnreadByRoom[dockRoom] = 0; dockBadge(); }
       } else if (fresh && !initial) {
-        dockUnread += fresh; dockBadge();
+        dockUnreadByRoom[dockRoom] =
+          (dockUnreadByRoom[dockRoom] || 0) + fresh;
+        dockBadge();
       }
+      renderRoomOptions();
+    }
+    function switchRoom(roomId) {
+      if (roomId === dockRoom) return;
+      stopKeying(); keyQueue = [];
+      dockRoom = roomId;
+      try { localStorage.setItem('fphunt_dock_room', String(roomId)); } catch (e) {}
+      dockLastId = 0; dockLoaded = false;
+      dockMsgs.innerHTML = '<p class="empty">Loading…</p>';
+      dockUnreadByRoom[dockRoom] = 0;
+      renderRoomOptions(); dockBadge();
+      dockPoll();
     }
     function dockPoll() {
-      post({action: 'chat_poll', after: dockLastId,
+      post({action: 'chat_poll', room: dockRoom, after: dockLastId,
             active: dockActive ? '1' : ''})
         .then(function (data) {
           dockActive = false;
           if (!data.ok) return;
           if (!data.available) {
-            dockMsgs.innerHTML = '<p class="empty">Chat tables not found yet.</p>';
+            dockMsgs.innerHTML = '<p class="empty">Hunt chat unavailable right now.</p>';
             dockPresenceEl.textContent = 'unavailable';
             dockLoaded = true;
             return;
           }
+          if (data.rooms && data.rooms.length) dockRooms = data.rooms;
+          if (data.room && !dockRooms.length) dockRooms = [data.room];
+          // Room closed/archived under us: server fell back to HQ.
+          if (data.room_id && data.room_id !== dockRoom) {
+            dockRoom = data.room_id; dockLastId = 0; dockLoaded = false;
+            try { localStorage.setItem('fphunt_dock_room',
+              String(dockRoom)); } catch (e) {}
+          }
+          dockCanClose = !!data.can_close;
+          renderRoomOptions();
           dockPresenceText(data.presence);
           dockAppend(data.messages || [], dockLastId === 0);
         })
@@ -572,9 +672,60 @@
     document.getElementById('dockClose').addEventListener('click', function () {
       dockSetOpen(false, false);
     });
+    if (dockRoomSel) {
+      dockRoomSel.addEventListener('change', function () {
+        switchRoom(parseInt(dockRoomSel.value, 10) || 1);
+      });
+    }
+    var createForm = document.getElementById('dockCreateForm');
+    var newRoomBtn = document.getElementById('dockNewRoom');
+    if (newRoomBtn && createForm) {
+      newRoomBtn.addEventListener('click', function () {
+        createForm.hidden = !createForm.hidden;
+        if (!createForm.hidden) {
+          document.getElementById('dockNewName').focus();
+        }
+      });
+      document.getElementById('dockCreateCancel')
+        .addEventListener('click', function () { createForm.hidden = true; });
+      createForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var name = document.getElementById('dockNewName').value.trim();
+        var topic = document.getElementById('dockNewTopic').value.trim();
+        if (!name) return;
+        post({action: 'chat_create_room', name: name, topic: topic})
+          .then(function (data) {
+            if (data.rooms) dockRooms = data.rooms;
+            if (data.ok && data.room) {
+              createForm.hidden = true;
+              document.getElementById('dockNewName').value = '';
+              document.getElementById('dockNewTopic').value = '';
+              showToast('Room "' + esc(data.room.name) + '" created. Oink!');
+              switchRoom(data.room.id);
+            } else {
+              showToast(esc(data.error || 'Room not created.'));
+              renderRoomOptions();
+            }
+          }).catch(function () { showToast('Network hiccup - room not created.'); });
+      });
+      var closeRoomBtn = document.getElementById('dockCloseRoom');
+      if (closeRoomBtn) {
+        closeRoomBtn.addEventListener('click', function () {
+          var r = currentRoom();
+          if (!r || !window.confirm('Close room "' + r.name
+              + '"? Messages are kept, the room leaves the list.')) return;
+          post({action: 'chat_close_room', room: dockRoom})
+            .then(function (data) {
+              if (data.rooms) dockRooms = data.rooms;
+              showToast(esc(data.message || data.error || 'Done.'));
+              if (data.ok) { createForm.hidden = true; switchRoom(1); }
+            }).catch(function () { showToast('Network hiccup.'); });
+        });
+      }
+    }
     dockMsgs.addEventListener('scroll', function () {
-      if (dockOpen && dockAtBottom() && dockUnread) {
-        dockUnread = 0; dockBadge();
+      if (dockOpen && dockAtBottom() && dockUnreadByRoom[dockRoom]) {
+        dockUnreadByRoom[dockRoom] = 0; dockBadge(); renderRoomOptions();
       }
     });
     dock.addEventListener('pointerdown', function () { dockActive = true; });
@@ -587,21 +738,117 @@
         if (!body) return;
         input.value = '';
         dockActive = true;
-        post({action: 'chat_send', body: body}).then(function (data) {
-          if (data.ok && data.message) {
-            dockAppend([data.message], false);
-            dockScrollBottom();
-          } else {
+        post({action: 'chat_send', room: dockRoom, body: body})
+          .then(function (data) {
+            if (data.rooms) dockRooms = data.rooms;
+            if (data.ok && data.message) {
+              dockAppend([data.message], false);
+              dockScrollBottom();
+            } else {
+              input.value = body;
+              showToast(esc(data.error || 'Message not sent.'));
+            }
+            dockPoll();
+          }).catch(function () {
             input.value = body;
-            showToast(esc(data.error || 'Message not sent.'));
-          }
-          dockPoll();
-        }).catch(function () {
-          input.value = body;
-          showToast('Network hiccup - message not sent.');
-        });
+            showToast('Network hiccup - message not sent.');
+          });
       });
     }
+
+    // --- Listen: opt-in Morse keying (default OFF) ----------
+    var listenOn = false, listenWpm = 18;
+    try {
+      listenOn = localStorage.getItem('fphunt_dock_listen') === '1';
+      listenWpm = parseInt(localStorage.getItem('fphunt_dock_wpm'), 10) || 18;
+    } catch (e) {}
+    var audioCtx = null, keyQueue = [], keying = false, keyNodes = [];
+    function ensureAudio() {
+      if (!audioCtx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+      }
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+    function stopKeying() {
+      keyNodes.forEach(function (n) {
+        try { n.osc.stop(); } catch (e) {}
+        try { n.osc.disconnect(); n.gain.disconnect(); } catch (e) {}
+      });
+      keyNodes = []; keying = false;
+    }
+    function keyNext() {
+      if (!keyQueue.length) { keying = false; return; }
+      var ctx = ensureAudio();
+      if (!ctx || !window.FPMorse) { keyQueue = []; keying = false; return; }
+      keying = true;
+      var text = keyQueue.shift();
+      var els = window.FPMorse.textToElements(text, listenWpm);
+      var t = ctx.currentTime + 0.05;
+      var end = t;
+      els.forEach(function (el) {
+        var dur = el.ms / 1000;
+        if (el.on) {
+          var osc = ctx.createOscillator();
+          var gain = ctx.createGain();
+          osc.frequency.value = 600;
+          // Short ramps avoid clicks.
+          gain.gain.setValueAtTime(0, t);
+          gain.gain.linearRampToValueAtTime(0.25, t + 0.005);
+          gain.gain.setValueAtTime(0.25, t + dur - 0.005);
+          gain.gain.linearRampToValueAtTime(0, t + dur);
+          osc.connect(gain); gain.connect(ctx.destination);
+          osc.start(t); osc.stop(t + dur + 0.02);
+          keyNodes.push({osc: osc, gain: gain});
+        }
+        t += dur; end = t;
+      });
+      var wait = Math.max(50, (end - ctx.currentTime) * 1000 + 250);
+      setTimeout(function () { keyNodes = []; keyNext(); }, wait);
+    }
+    function keyMessage(m, manual) {
+      if (!window.FPMorse) return;
+      if (!manual && !listenOn) return;
+      if (manual) ensureAudio(); // click = user gesture
+      keyQueue.push(window.FPMorse.messageText(m.call, m.body));
+      if (!keying) keyNext();
+    }
+    var listenBtn = document.getElementById('dockListen');
+    var listenBar = document.getElementById('dockListenBar');
+    var wpmInput = document.getElementById('dockWpm');
+    var wpmVal = document.getElementById('dockWpmVal');
+    function renderListen() {
+      if (listenBtn) {
+        listenBtn.textContent = listenOn ? '🔊 Listening' : '🔇 Listen';
+        listenBtn.setAttribute('aria-pressed', listenOn ? 'true' : 'false');
+        listenBtn.classList.toggle('primary', listenOn);
+      }
+      if (listenBar) listenBar.hidden = !listenOn;
+      if (wpmInput) wpmInput.value = listenWpm;
+      if (wpmVal) wpmVal.textContent = listenWpm;
+    }
+    if (listenBtn) {
+      listenBtn.addEventListener('click', function () {
+        listenOn = !listenOn;
+        try { localStorage.setItem('fphunt_dock_listen',
+          listenOn ? '1' : '0'); } catch (e) {}
+        if (listenOn) ensureAudio(); // toggle click unlocks audio
+        else { keyQueue = []; stopKeying(); }
+        renderListen();
+      });
+    }
+    if (wpmInput) {
+      wpmInput.addEventListener('input', function () {
+        listenWpm = window.FPMorse
+          ? window.FPMorse.clampWpm(wpmInput.value) : 18;
+        if (wpmVal) wpmVal.textContent = listenWpm;
+        try { localStorage.setItem('fphunt_dock_wpm',
+          String(listenWpm)); } catch (e) {}
+      });
+    }
+    renderListen();
     dockSetOpen(dockOpen, false);
     dockPoll();
   }

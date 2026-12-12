@@ -26,7 +26,11 @@ $progress = fphunt_progress($worked);
 list($hunt, $huntNotes) = $pdo ? fphunt_hunt_list($pdo, $user, $worked)
     : array(array(), array('Club database not found - check FPHUNT_WAS_DB_PATH.'));
 $chat = $pdo ? fphunt_chat_panel($pdo)
-    : array('available'=>false,'presence'=>array(),'messages'=>array());
+    : array('available'=>false,'enabled'=>true,'presence'=>array(),
+            'messages'=>array(),'rooms'=>array(),
+            'room_name'=>FPHUNT_CHAT_ROOM_NAME);
+$roomName = $chat['room_name'];
+$isAdmin = $pdo && $user && fphunt_chat_is_admin($pdo, $user);
 $recent = $user ? fphunt_recent_hunt_logs($pdo, $user) : array();
 $neededCount = 0;
 foreach ($hunt as $r) if ($r['score'] > 0) $neededCount++;
@@ -138,6 +142,7 @@ function progress_bar($label, $n, $of) {
     <a class="btn primary" href="<?php echo fphunt_h(FPHUNT_SPOT_URL); ?>">📍 Spot yourself</a>
     <a class="btn" href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">💬 The Sty chat</a>
     <a class="btn" href="<?php echo fphunt_h(FPHUNT_AWARDS_URL); ?>">🏆 Awards</a>
+    <?php if ($isAdmin): ?><a class="btn" href="admin.php">⚙️ Hunt admin</a><?php endif; ?>
     <form method="post" class="inline">
       <input type="hidden" name="csrf" value="<?php echo fphunt_h(fphunt_csrf_token()); ?>">
       <button type="submit" name="logout" value="1">Log out</button></form>
@@ -267,22 +272,24 @@ function progress_bar($label, $n, $of) {
 </section>
 
 <section class="panel">
-  <h2>💬 In the Sty now</h2>
+  <h2>💬 <?php echo fphunt_h($roomName); ?> chat</h2>
   <div id="chatPanel">
-  <?php if (!$chat['available']): ?>
-    <p class="empty">Chat tables not found yet.</p>
+  <?php if (!$chat['enabled']): ?>
+    <p class="empty">Hunt chat is switched off right now.</p>
+  <?php elseif (!$chat['available']): ?>
+    <p class="empty">Hunt chat unavailable right now.</p>
   <?php elseif ($chat['presence']): ?>
     <div class="chips"><?php foreach ($chat['presence'] as $p) {
         echo '<span class="chip">' . fphunt_h($p['callsign']);
-        if (!empty($p['is_bot'])) echo ' <span class="badge">BOT</span>';
-        elseif (!empty($p['is_javelina'])) echo ' <span class="badge">Javelina</span>';
+        if (!empty($p['is_javelina'])) echo ' <span class="badge">Javelina</span>';
         echo '</span>'; } ?></div>
-  <?php else: ?><p class="empty">Nobody in the Sty right now.</p><?php endif; ?>
+  <?php else: ?><p class="empty">Nobody in <?php echo fphunt_h($roomName); ?> right now.</p><?php endif; ?>
   </div>
-  <p class="fineprint">Chat right here with the messenger dock
-  (bottom of the screen) - plain text, no Morse. The full Morse
-  chat room is one click away.</p>
-  <p><a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">Join the Morse chat →</a></p>
+  <p class="fineprint">Pork Hunt has its own chat rooms in the
+  messenger dock (bottom of the screen) - plain text, with an
+  optional Morse <strong>Listen</strong> toggle. The Sty Morse
+  chat is a separate room.</p>
+  <p><a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>">Join the Sty Morse chat →</a></p>
 </section>
 </div>
 
@@ -301,32 +308,67 @@ Flying Pigs International QRP Club · W8PIG ·
 
 
 
+<?php if ($chat['enabled']): ?>
 <div id="chatDock" class="chat-dock closed">
   <button type="button" id="dockBar" class="dock-bar" aria-expanded="false">
-    <span class="dock-title">🐷 The Sty</span>
+    <span class="dock-title">🐷 <span id="dockRoomTitle"><?php echo fphunt_h($roomName); ?></span></span>
     <span id="dockPresence" class="dock-presence"></span>
     <span id="dockUnread" class="dock-unread" hidden></span>
     <span id="dockToggle" class="dock-toggle" aria-hidden="true">▲</span>
   </button>
   <div id="dockBody" class="dock-body" hidden>
     <div class="dock-head">
-      <span id="dockWho" class="dock-who"></span>
-      <a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>" class="dock-full">Full Morse chat →</a>
+      <?php if ($user): ?>
+      <select id="dockRoom" class="dock-room" aria-label="Chat room">
+        <option value="1"><?php echo fphunt_h($roomName); ?></option>
+      </select>
+      <button type="button" id="dockNewRoom" class="mini"
+        title="Create a room">＋ Room</button>
+      <?php else: ?>
+      <span class="dock-who"><?php echo fphunt_h($roomName); ?> (log in for more rooms)</span>
+      <?php endif; ?>
+      <button type="button" id="dockListen" class="mini dock-listen"
+        aria-pressed="false" title="Key new messages in Morse">🔇 Listen</button>
       <button type="button" id="dockClose" class="mini" aria-label="Minimize chat">—</button>
+    </div>
+    <div id="dockListenBar" class="dock-listen-bar" hidden>
+      <label>Speed <input type="range" id="dockWpm" min="5" max="40"
+        step="1" value="18"> <span id="dockWpmVal">18</span> WPM</label>
+      <span class="fineprint">new messages key as DE CALLSIGN…</span>
+    </div>
+    <?php if ($user): ?>
+    <form id="dockCreateForm" class="dock-create" hidden>
+      <input id="dockNewName" maxlength="40" autocomplete="off"
+        placeholder="Room name - e.g. 40m CW, FT8 watering hole, Sprint tonight"
+        aria-label="New room name">
+      <input id="dockNewTopic" maxlength="80" autocomplete="off"
+        placeholder="Topic (optional)" aria-label="New room topic">
+      <div class="dock-create-btns">
+        <button type="submit" class="primary mini">Create room</button>
+        <button type="button" class="mini" id="dockCreateCancel">Cancel</button>
+        <button type="button" class="mini danger" id="dockCloseRoom" hidden>Close this room</button>
+      </div>
+    </form>
+    <?php endif; ?>
+    <div class="dock-subhead">
+      <span id="dockWho" class="dock-who"></span>
+      <a href="<?php echo fphunt_h(FPHUNT_CHAT_URL); ?>" class="dock-full">Sty Morse chat →</a>
     </div>
     <div id="dockMsgs" class="dock-msgs" aria-live="polite"></div>
     <?php if ($user): ?>
     <form id="dockForm" class="dock-form">
       <input id="dockInput" maxlength="500" autocomplete="off"
-             placeholder="Message the Sty… (Enter to send)" aria-label="Chat message">
+             placeholder="Message… (Enter to send)" aria-label="Chat message">
       <button type="submit" class="primary">Send</button>
     </form>
     <?php else: ?>
-    <p class="dock-login fineprint">Log in at the top of the page to chat.
-    Reading is public; sending needs your awards/chat login.</p>
+    <p class="dock-login fineprint">Log in at the top of the page to chat
+    and see other rooms. Reading <?php echo fphunt_h($roomName); ?>
+    is public; sending needs your awards/chat login.</p>
     <?php endif; ?>
   </div>
 </div>
+<?php endif; ?>
 
 <div class="toast" id="toast" hidden></div>
 
@@ -382,15 +424,22 @@ Flying Pigs International QRP Club · W8PIG ·
   <strong>Spot 'em</strong> sends them to the DX cluster so other
   piggies can hunt them too. Heard or worked someone who isn't
   listed? Use the Log / spot someone panel.</p>
-  <p>Your WAS/DX progress is below, and the Sty messenger dock
-  rides along at the bottom of the screen wherever you scroll -
-  plain text chat with the piggies, no Morse. Spot yourself from
-  the spotting page so other hunters can find you.</p>
+  <p>Your WAS/DX progress is below, and the chat dock rides along
+  at the bottom of the screen wherever you scroll. Pork Hunt has
+  its own chat rooms - <?php echo fphunt_h($roomName); ?>
+  plus rooms members create (40m CW, Sprint tonight...) - plain
+  text, with an optional Morse <strong>Listen</strong> toggle if
+  you want new messages keyed. The Sty Morse chat is a separate
+  room, linked from the dock. Spot yourself from the spotting
+  page so other hunters can find you.</p>
   <button type="button" class="primary splash-btn" id="splashBtn">Start hunting</button>
 </div></div>
 <script>window.FPHUNT_POLL=<?php echo (int)FPHUNT_POLL_SECONDS; ?>;
 window.FPHUNT_CSRF=<?php echo json_encode(fphunt_csrf_token()); ?>;
-window.FPHUNT_LOGGED_IN=<?php echo $user ? 'true' : 'false'; ?>;</script>
+window.FPHUNT_LOGGED_IN=<?php echo $user ? 'true' : 'false'; ?>;
+window.FPHUNT_USER_CALL=<?php echo json_encode($user ? $user['call'] : ''); ?>;
+window.FPHUNT_ROOM_NAME=<?php echo json_encode($roomName); ?>;</script>
 <script src="assets/mode-filter.js"></script>
+<script src="assets/morse.js"></script>
 <script src="assets/hunt.js"></script>
 </body></html>
