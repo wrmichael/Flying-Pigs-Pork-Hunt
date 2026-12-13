@@ -793,6 +793,20 @@ ok(file_exists(dirname(__DIR__) . '/chase-htaccess.txt'),
    'brand: chase rewrite htaccess shipped');
 
 
+// Admin settings panels collapsible (<details> + localStorage);
+// rooms-right-now stays a plain visible section.
+$adminHtml = file_get_contents(dirname(__DIR__) . '/admin.php');
+ok(strpos($adminHtml, '<details class="panel admin-collapse" data-panel="chat-settings" open>') !== false
+   && strpos($adminHtml, 'data-panel="relay-settings" open>') !== false
+   && substr_count($adminHtml, '</details>') === 2,
+   'admin chat+relay panels collapsible, default open');
+ok(strpos($adminHtml, "'fphunt_admin_panel_'") !== false
+   && strpos($adminHtml, "addEventListener('toggle'") !== false,
+   'admin collapse state remembered per panel');
+ok(strpos($adminHtml, '<section class="panel">' . "\n  <h2>Rooms right now</h2>") !== false,
+   'admin rooms panel not collapsible');
+
+
 echo "\n$pass passed, $fail failed\n";
 
 exit($fail ? 1 : 0);

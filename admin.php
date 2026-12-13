@@ -60,8 +60,8 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
 <?php if ($notice) echo '<p class="notice">' . fphunt_h($notice) . '</p>'; ?>
 <?php if ($error) echo '<p class="error">' . fphunt_h($error) . '</p>'; ?>
 
-<section class="panel">
-  <h2>💬 <?php echo fphunt_brand_word('Noun'); ?> chat rooms</h2>
+<details class="panel admin-collapse" data-panel="chat-settings" open>
+  <summary><h2>💬 <?php echo fphunt_brand_word('Noun'); ?> chat rooms</h2></summary>
   <form method="post" class="grid hunt-form">
     <input type="hidden" name="csrf" value="<?php echo fphunt_h(fphunt_csrf_token()); ?>">
     <label>Default room name
@@ -90,11 +90,11 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
       immediately when settings are saved.</span>
     </div>
   </form>
-</section>
+</details>
 
 
-<section class="panel">
-  <h2>📡 DX cluster relay (&ldquo;Spot &rsquo;em&rdquo;)</h2>
+<details class="panel admin-collapse" data-panel="relay-settings" open>
+  <summary><h2>📡 DX cluster relay (&ldquo;Spot &rsquo;em&rdquo;)</h2></summary>
   <?php $relay = fphunt_cluster_cfg(null, $pdo); ?>
   <p>Relay is <strong><?php echo $relay['enabled'] ? 'enabled' : 'disabled'; ?></strong>
   <?php if ($relay['transport'] === 'dxsummit'): ?>
@@ -122,7 +122,7 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
   (transport, host, port, spotter mode, test connection), stored in the shared
   database, and inherited by <?php echo fphunt_brand_word('name'); ?>
   automatically - so the two pages can never drift apart.</p>
-</section>
+</details>
 
 <section class="panel">
   <h2>Rooms right now</h2>
@@ -139,6 +139,21 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
   (＋ Room → Close this room). The default room cannot be closed.</p>
 </section>
 
+<script>
+// Collapsible settings panels: native <details>, open/closed
+// remembered per panel. Default open (markup) on first visit;
+// without JS they still collapse/expand, just unremembered.
+document.querySelectorAll('details.admin-collapse').forEach(function (d) {
+  var key = 'fphunt_admin_panel_' + d.getAttribute('data-panel');
+  try {
+    var saved = localStorage.getItem(key);
+    if (saved !== null) d.open = saved === '1';
+  } catch (e) {}
+  d.addEventListener('toggle', function () {
+    try { localStorage.setItem(key, d.open ? '1' : '0'); } catch (e) {}
+  });
+});
+</script>
 <footer><a href="<?php echo fphunt_h(FPHUNT_HOME_URL); ?>">Flying Pigs home</a> ·
 Flying Pigs International QRP Club · W8PIG ·
 <a href="./"><?php echo fphunt_brand_word('name'); ?></a> ·
