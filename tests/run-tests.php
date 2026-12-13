@@ -45,7 +45,7 @@ function test_db() {
 }
 $now = strtotime('2026-12-12 18:00:00 UTC');
 $pdo = test_db();
-$user = array('call'=>'AC9HP','fpn'=>4286,'is_javelina'=>false,
+$user = array('call'=>'AC9HP','fpn'=>-4286,'is_javelina'=>false,
               'name'=>'Wayne','state'=>'IN');
 // Wayne's log: IN + OH standard (after cutoff), KY only BEFORE
 // cutoff (does not count standard, counts WAS-2026? no - 2025),
@@ -68,7 +68,8 @@ ok(!isset($w['states']['KY']), 'pre-cutoff QSO does not count standard');
 ok(isset($w['states']['MD']), 'DC counts as MD');
 ok(isset($w['countries']['germany']) && !isset($w['countries']['canada']),
    'DX countries, Canada excluded');
-ok(isset($w['fpns'][57]), 'worked FP numbers collected');
+ok(isset($w['fpns'][-57]) && isset($w['fpns'][-6]),
+   'worked FP numbers collected as negative keys');
 $p = fphunt_progress($w);
 ok($p['was'] === 3 && $p['conus'] === 3, 'progress WAS/CONUS counts');
 ok(in_array('KY', $p['was_needed'], true), 'KY still needed');
@@ -118,6 +119,9 @@ ok(!in_array('needed-state', $inBadges, true)
    && in_array('new-pig', $inBadges, true), 'worked state: new-pig only');
 ok($byCall['AC9HP']['is_you'] && $calls[count($calls)-1] === 'AC9HP',
    'own spot flagged and sorted last');
+ok($byCall['W4PIG']['fpn'] === -1001 && $byCall['AC9HP']['fpn'] === -4286
+   && $byCall['W9PIG']['fpn'] === -1003,
+   'hunt rows fpn negative (legacy positive spot rows)');
 
 // Logged-out: public list, no badges, no scores.
 $wOut = fphunt_worked_sets($pdo, null, 2026);
@@ -217,7 +221,7 @@ ok($st === 'no_log_table', 'no qsos table: read-only message');
 // Recent list + undo (owner-checked).
 $recent = fphunt_recent_hunt_logs($pdo, $user, $now);
 ok(count($recent) === 4, 'recent hunt logs today');
-$other = array('call'=>'KB9BVN','fpn'=>57,'is_javelina'=>false,'name'=>'Brian','state'=>'IN');
+$other = array('call'=>'KB9BVN','fpn'=>-57,'is_javelina'=>false,'name'=>'Brian','state'=>'IN');
 list($st,) = fphunt_undo_log($pdo, $other, $res['qso_id']);
 ok($st === 'not_found', 'undo by non-owner refused');
 list($st,) = fphunt_undo_log($pdo, $user, $res2['qso_id']);
@@ -235,9 +239,18 @@ ok($st==='logged' && (int)$rowJ['owner_fpn']===0, 'Javelina logs, owner_fpn 0');
 // ============ Manual entry + roster lookup ============
 $pdo->exec("INSERT INTO members VALUES (1,2041,'W4PIG','Karl','KY',0,0)");
 $pdo->exec("INSERT INTO members VALUES (2,999,'K9SK','Old','WY',1,0)");
+$pdo->exec("INSERT INTO members VALUES (3,-3000,'K8PIG','Neg','OH',0,0)");
 $m = fphunt_roster_lookup($pdo, 'W4PIG');
-ok(count($m)===1 && $m[0]['fpn']===2041 && $m[0]['state']==='KY',
-   'roster lookup prefills FP#/state');
+ok(count($m)===1 && $m[0]['fpn']===-2041 && $m[0]['state']==='KY',
+   'roster lookup prefills negative FP# (positive roster row)');
+$mNeg = fphunt_roster_lookup($pdo, 'K8PIG');
+ok(count($mNeg)===1 && $mNeg[0]['fpn']===-3000,
+   'roster lookup negative FP# (negative roster row)');
+ok(fphunt_parse_fp('2041') === '-2041'
+   && fphunt_parse_fp('-2041') === '-2041'
+   && fphunt_parse_fp('FP -2041') === '-2041'
+   && fphunt_parse_fp('') === '',
+   'manual FP input either sign stored negative, no double neg');
 ok(fphunt_roster_lookup($pdo,'K9SK') === array(), 'SK excluded from lookup');
 ok(fphunt_roster_lookup($pdo,'W1AW') === array(), 'non-member lookup empty');
 // Manual non-member log.
@@ -249,7 +262,10 @@ ok($st==='logged', 'manual non-member log');
 // ============ Spot 'em relay ============
 ok(fphunt_spot_command(array('callsign'=>'W4PIG','freq_khz'=>7060.4,
     'fpn'=>2041,'mode'=>'CW','state'=>'KY','comment'=>''))
-   === 'DX 7060.4 W4PIG FP 2041 QRP CW KY', 'spot command format');
+   === 'DX 7060.4 W4PIG FP -2041 QRP CW KY', 'spot command FP negative');
+ok(fphunt_spot_command(array('callsign'=>'W4PIG','freq_khz'=>7060.4,
+    'fpn'=>-2041,'mode'=>'CW','state'=>'KY','comment'=>''))
+   === 'DX 7060.4 W4PIG FP -2041 QRP CW KY', 'spot command no double negation');
 ok(strpos(fphunt_spot_command(array('callsign'=>'W4PIG','freq_khz'=>7060,
     'mode'=>'CW','comment'=>"hi\r\nDX 1 EVIL")), "\n") === false,
    'telnet injection stripped from comment');
@@ -294,7 +310,7 @@ proc_close($proc);
 $logText = file_exists($log) ? file_get_contents($log) : '';
 ok($st==='sent', 'mock relay sent');
 ok(strpos($logText,'GOT: W8PIG')!==false, 'mock got W8PIG login');
-ok(strpos($logText,'GOT: DX 7060.4 W4PIG FP 2041 QRP CW KY')!==false,
+ok(strpos($logText,'GOT: DX 7060.4 W4PIG FP -2041 QRP CW KY')!==false,
    'mock got DX command');
 ok((int)$pdo->query("SELECT COUNT(*) FROM spot_relay_log WHERE status='sent'")
     ->fetchColumn() === 1, 'mirrored to spot relay log');
@@ -468,7 +484,7 @@ ok($st==='sent' && strpos($msg,'via DX Summit as AC9HP')!==false,
    'dxsummit spot em sent as hunter');
 ok($dxCalls[0][0]==='POST' && $dxBody['de_call']==='AC9HP'
    && $dxBody['dx_call']==='K3TEA' && $dxBody['frequency']==='10116.0'
-   && strpos($dxBody['info'],'FP 5173')===0,
+   && strpos($dxBody['info'],'FP -5173')===0,
    'dxsummit payload shape');
 $cfgDxRej = $cfgDx;
 $cfgDxRej['http'] = function ($m,$u,$b,$h,$t) {
@@ -592,7 +608,9 @@ ok($set['archive_days'] === 7 && $set['retention_days'] === 7
 // Send to Hunt HQ: member + Javelina shapes, isolation.
 list($st,$msg) = fphunt_chat_send($pdo, $user, 1, '  hello HQ  ', $now);
 ok($st === 'sent' && $msg['body'] === 'hello HQ' && $msg['room_id'] === 1
-   && $msg['fpn'] === 4286 && !$msg['is_javelina'], 'send to Hunt HQ');
+   && $msg['fpn'] === -4286 && !$msg['is_javelina'], 'send to Hunt HQ, fpn negative');
+ok((int)$pdo->query("SELECT fpn FROM hunt_messages WHERE id=" . (int)$msg['id'])->fetchColumn() === -4286,
+   'hunt message stored negative');
 list($st,$msgJ) = fphunt_chat_send($pdo, $jav, 1, 'jav here', $now);
 ok($st === 'sent' && $msgJ['fpn'] === 0 && $msgJ['is_javelina'],
    'javelina send, badge shape');
@@ -610,7 +628,7 @@ ok($st === 'sent' && strlen($msgL['body']) === 500, '500-byte cap default');
 list($st,) = fphunt_chat_send($pdo, $user, 999, 'hi', $now);
 ok($st === 'not_found', 'send to missing room refused');
 // Create rooms: name/topic sanitised, duplicate case-insensitive.
-$brian = array('call'=>'KB9BVN','fpn'=>57,'is_javelina'=>false,'name'=>'Brian','state'=>'IN');
+$brian = array('call'=>'KB9BVN','fpn'=>-57,'is_javelina'=>false,'name'=>'Brian','state'=>'IN');
 list($st,$room40) = fphunt_chat_create_room($pdo, $brian,
     '  40m   CW ', 'sprint <b>tonight</b>', $now);
 ok($st === 'created' && $room40['name'] === '40m CW'
@@ -664,12 +682,19 @@ $sprint = null;
 foreach (fphunt_chat_rooms($pdo, $now) as $r) {
     if ($r['name'] === 'Sprint tonight') $sprint = $r;
 }
-$eric = array('call'=>'KF8FCC','fpn'=>5200,'is_javelina'=>false,'name'=>'Eric','state'=>'MI');
+$eric = array('call'=>'KF8FCC','fpn'=>-5200,'is_javelina'=>false,'name'=>'Eric','state'=>'MI');
 $pdo->exec("INSERT OR IGNORE INTO members (fpn,callsign,firstname,state,is_sk,is_admin)
     VALUES (5200,'KF8FCC','Eric','MI',0,1)");
-ok(fphunt_chat_is_admin($pdo, $eric), 'roster is_admin grants admin (KF8FCC)');
+ok(fphunt_chat_is_admin($pdo, $eric),
+   'roster is_admin grants admin (negative user, positive roster)');
+ok(fphunt_chat_is_admin($pdo, $dan),
+   'config admin pair matches positive user vs negative config');
+$pres = fphunt_chat_presence($pdo, 1, $now);
+$presFpn = array(); foreach ($pres as $pr) $presFpn[$pr['callsign']] = $pr['fpn'];
+ok(isset($presFpn['AC9HP']) && $presFpn['AC9HP'] === -4286,
+   'chat presence fpn negative');
 ok(!fphunt_chat_is_admin($pdo, $jav), 'javelina never admin');
-$stranger = array('call'=>'W1XYZ','fpn'=>9999,'is_javelina'=>false,'name'=>'','state'=>'');
+$stranger = array('call'=>'W1XYZ','fpn'=>-9999,'is_javelina'=>false,'name'=>'','state'=>'');
 list($st,) = fphunt_chat_close_room($pdo, $stranger, $sprint['id'], $now);
 ok($st === 'forbidden', 'stranger cannot close a room');
 list($st,) = fphunt_chat_close_room($pdo, $brian, $sprint['id'], $now);

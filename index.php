@@ -50,7 +50,7 @@ function hunt_table($hunt, $user) {
              : ($r['score'] > 0 ? ' class="warm"' : '');
         echo '<tr' . $cls . '><td class="call">' . fphunt_h($r['call'])
            . ($r['is_you'] ? ' <span class="badge">you</span>' : '') . '</td>'
-           . '<td class="num col-fp">' . ($r['fpn'] > 0 ? $r['fpn'] : '-') . '</td>'
+           . '<td class="num col-fp">' . ($r['fpn'] ? fphunt_fpn($r['fpn']) : '-') . '</td>'
            . '<td class="col-name">' . fphunt_h($r['name']) . '</td>'
            . '<td>' . fphunt_h($r['state']) . '</td>'
            . '<td class="num freq">' . number_format($r['freq'], 1, '.', '') . '</td>'
@@ -135,7 +135,7 @@ function progress_bar($label, $n, $of) {
 <?php if ($user): ?>
   <div class="who"><?php echo fphunt_brand_word('Ing'); ?> as <strong><?php echo fphunt_h($user['call']); ?></strong>
   <?php echo $user['is_javelina'] ? '<span class="badge">Javelina</span>'
-      : 'FP-' . (int)$user['fpn']; ?>
+      : 'FP ' . fphunt_fpn($user['fpn']); ?>
   <?php if ($user['name']) echo ' - ' . fphunt_h($user['name']); ?>
   </div>
   <div class="actions">
@@ -194,7 +194,7 @@ function progress_bar($label, $n, $of) {
   <form id="manualForm" class="grid hunt-form">
     <label>Callsign <input name="callsign" id="manualCall" autocomplete="off"
       placeholder="callsign" required></label>
-    <label>FP# <input name="fp" inputmode="numeric" placeholder="member?"></label>
+    <label>FP# <input name="fp" inputmode="numeric" placeholder="-4286"></label>
     <label>Name <input name="name"></label>
     <label>State <input name="spc" maxlength="2" placeholder="ST"></label>
     <label>Country <input name="country" placeholder="DX only"></label>
@@ -211,7 +211,7 @@ function progress_bar($label, $n, $of) {
     <label>Time UTC <input name="utc" value="<?php echo gmdate('Hi'); ?>"></label>
     <label class="wide">Comment <input name="comment" value="<?php echo fphunt_brand_word('name'); ?>"></label>
     <label class="wide">Cluster spot comment (blank = auto)
-      <input name="spot_comment" placeholder="FP 2041 QRP CW KY"></label>
+      <input name="spot_comment" placeholder="FP -2041 QRP CW KY"></label>
     <label class="wide check"><input type="checkbox" name="heard" value="1">
       I actually heard / worked this station (required to spot)</label>
     <div class="wide hunt-buttons">
@@ -379,7 +379,7 @@ Prefer “<?php echo fphunt_brand_word('other'); ?>”?
   <p class="splash-tag" id="modalSub"></p>
   <form id="modalForm" class="grid hunt-form">
     <label>Callsign <input name="callsign" required></label>
-    <label>FP# <input name="fp" inputmode="numeric"></label>
+    <label>FP# <input name="fp" inputmode="numeric" placeholder="-4286"></label>
     <label>Name <input name="name"></label>
     <label>State <input name="spc" maxlength="2"></label>
     <label>Country <input name="country" placeholder="DX only"></label>

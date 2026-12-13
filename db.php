@@ -36,6 +36,12 @@ function fphunt_table_exists(PDO $pdo, $table) {
     } catch (Exception $e) { return false; }
 }
 function fphunt_h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
+// FP numbers are NEGATIVE everywhere (Wayne, 2026-12-13):
+// displayed, session/API, hunt chat presence/messages, and
+// the awards log (owner_fpn / qsos.fp, already negative).
+// Javelina/club = 0. Inputs of either sign normalise via
+// -abs(); roster/spot rows of either sign match by ABS.
+function fphunt_fpn($v) { return -abs((int)$v); }
 function fphunt_norm_call($c) {
     $c = strtoupper(trim((string)$c));
     if (substr($c, -3) === '/SK') $c = substr($c, 0, -3);
@@ -56,7 +62,8 @@ function fphunt_csrf_ok($t) {
 function fphunt_lookup_member(PDO $pdo, $call, $fpn) {
     if (!fphunt_table_exists($pdo, 'members')) return null;
     try {
-        $s = $pdo->prepare("SELECT * FROM members WHERE callsign=:c AND fpn=:f");
+        // Roster fpn sign varies by source; match magnitude.
+        $s = $pdo->prepare("SELECT * FROM members WHERE callsign=:c AND ABS(fpn)=CAST(:f AS INTEGER)");
         $s->execute(array(':c' => $call, ':f' => abs((int)$fpn)));
         $r = $s->fetch();
         return $r ? $r : null;
@@ -65,8 +72,12 @@ function fphunt_lookup_member(PDO $pdo, $call, $fpn) {
 function fphunt_current_user($pdo) {
     fphunt_session_start();
     if (!empty($_SESSION['fphunt_call'])) {
+        $sessFpn = !empty($_SESSION['fphunt_javelina']) ? 0
+            : fphunt_fpn(isset($_SESSION['fphunt_fpn'])
+                ? $_SESSION['fphunt_fpn'] : 0);
+        $_SESSION['fphunt_fpn'] = $sessFpn; // migrate legacy +
         return array('call' => $_SESSION['fphunt_call'],
-            'fpn' => (int)$_SESSION['fphunt_fpn'],
+            'fpn' => $sessFpn,
             'is_javelina' => !empty($_SESSION['fphunt_javelina']),
             'name' => isset($_SESSION['fphunt_name']) ? $_SESSION['fphunt_name'] : '',
             'state' => isset($_SESSION['fphunt_state']) ? $_SESSION['fphunt_state'] : '');
@@ -75,8 +86,8 @@ function fphunt_current_user($pdo) {
         && !empty($_SESSION['fp_user']['call'])) {
         $u = $_SESSION['fp_user'];
         $isJav = !empty($u['is_javelina']);
-        $fpn = $isJav ? 0 : abs((int)(isset($u['fpn']) ? $u['fpn'] : 0));
-        if (!$isJav && $fpn < 1) return null;
+        $fpn = $isJav ? 0 : fphunt_fpn(isset($u['fpn']) ? $u['fpn'] : 0);
+        if (!$isJav && $fpn === 0) return null;
         $call = fphunt_norm_call($u['call']);
         $name = isset($u['name']) ? (string)$u['name'] : ''; $state = '';
         if (!$isJav) {
@@ -95,7 +106,7 @@ function fphunt_set_session($call, $fpn, $isJav, $name, $state, $regen = true) {
     fphunt_session_start();
     if ($regen) session_regenerate_id(true);
     $_SESSION['fphunt_call'] = $call;
-    $_SESSION['fphunt_fpn'] = (int)$fpn;
+    $_SESSION['fphunt_fpn'] = $isJav ? 0 : fphunt_fpn($fpn);
     $_SESSION['fphunt_javelina'] = $isJav ? 1 : 0;
     $_SESSION['fphunt_name'] = (string)$name;
     $_SESSION['fphunt_state'] = (string)$state;
@@ -125,7 +136,7 @@ function fphunt_try_login(PDO $pdo, $call, $password) {
                     return array(null, $call . ' is a Silent Key. 73 and rest easy.');
                 fphunt_set_session($call, (int)$m['fpn'], false, $m['firstname'], $m['state']);
                 $_SESSION['fp_user'] = array('call' => $call,
-                    'fpn' => -abs((int)$m['fpn']), 'name' => $m['firstname'],
+                    'fpn' => fphunt_fpn($m['fpn']), 'name' => $m['firstname'],
                     'email' => isset($user['email']) ? $user['email'] : '',
                     'is_javelina' => 0);
                 return array(fphunt_current_user($pdo), '');
@@ -180,7 +191,7 @@ function fphunt_worked_sets(PDO $pdo, $user, $year = null) {
         'has_log' => false, 'year' => $year);
     if (!$user || !fphunt_table_exists($pdo, 'qsos')) return $out;
     $out['has_log'] = true;
-    $ownerFpn = $user['is_javelina'] ? 0 : -abs((int)$user['fpn']);
+    $ownerFpn = $user['is_javelina'] ? 0 : fphunt_fpn($user['fpn']);
     $s = $pdo->prepare("SELECT callsign,qso_date,spc,country,fp FROM qsos
         WHERE owner_call=:c AND owner_fpn=:f");
     $s->execute(array(':c' => $user['call'], ':f' => $ownerFpn));
@@ -198,7 +209,7 @@ function fphunt_worked_sets(PDO $pdo, $user, $year = null) {
         if ($std && $country !== '' && !fphunt_is_us_canada($country))
             $out['countries'][strtolower($country)] = $country;
         $fp = (int)preg_replace('/\D/', '', (string)$r['fp']);
-        if ($fp > 0) $out['fpns'][$fp] = true;
+        if ($fp > 0) $out['fpns'][-$fp] = true; // negative keys
         $out['calls'][fphunt_norm_call($r['callsign'])] = true;
     }
     return $out;
@@ -248,7 +259,7 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
         $s->execute(array(':now' => $now));
         foreach ($s->fetchAll() as $r) {
             $rows[] = array('call' => fphunt_norm_call($r['callsign']),
-                'fpn' => (int)$r['fpn'], 'name' => $r['name'],
+                'fpn' => fphunt_fpn($r['fpn']), 'name' => $r['name'],
                 'state' => strtoupper(trim((string)$r['state'])),
                 'freq' => (float)$r['freq_khz'], 'band' => $r['band'],
                 'mode' => $r['mode'],
@@ -274,7 +285,7 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
                 : ($srcRaw === 'psk' ? 'PSK' : 'Cluster');
             $isPsk = $srcRaw === 'psk';
             $rows[] = array('call' => fphunt_norm_call($r['callsign']),
-                'fpn' => (int)$r['fpn'], 'name' => $r['name'],
+                'fpn' => fphunt_fpn($r['fpn']), 'name' => $r['name'],
                 'state' => strtoupper(trim((string)$r['state'])),
                 'freq' => (float)$r['freq_khz'], 'band' => $r['band'],
                 'mode' => $r['mode'], 'power' => null,
@@ -370,7 +381,8 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
     foreach ($merged as &$r) {
         $r['badges'] = array(); $r['score'] = 0;
         $r['is_you'] = $user && $r['call'] === $user['call']
-            && ($user['is_javelina'] || $r['fpn'] === (int)$user['fpn']);
+            && ($user['is_javelina']
+                || $r['fpn'] === fphunt_fpn($user['fpn']));
         $r['worked_at'] = isset($workedToday[$r['call']])
             ? $workedToday[$r['call']] : null;
         $r['spotted_at'] = isset($spottedByYou[$r['call']])
@@ -397,7 +409,7 @@ function fphunt_hunt_list(PDO $pdo, $user, $worked, $now = null) {
                 $r['badges'][] = array('needed-country', 'Needed country: ' . $country);
                 $r['score'] += 80;
             }
-            if ($r['fpn'] > 0 && !isset($worked['fpns'][$r['fpn']])
+            if ($r['fpn'] !== 0 && !isset($worked['fpns'][$r['fpn']])
                 && !isset($worked['calls'][$r['call']])) {
                 $r['badges'][] = array('new-pig', 'New piggie for you');
                 $r['score'] += 40;
@@ -530,6 +542,14 @@ function fphunt_chat_ensure(PDO $pdo, $now = null) {
         $s->execute(array(':n'=>$roomName,
             ':k'=>fphunt_room_name_key($roomName),
             ':t'=>$now));
+        // One-time sign migration for hunt-owned chat rows
+        // written before FP numbers went negative (guarded
+        // existence check; steady state stays read-only).
+        foreach (array('hunt_presence', 'hunt_messages') as $t) {
+            if ($pdo->query("SELECT 1 FROM $t WHERE fpn > 0 LIMIT 1")->fetch()) {
+                $pdo->exec("UPDATE $t SET fpn = -ABS(fpn) WHERE fpn > 0");
+            }
+        }
         $done[$key] = true;
     } catch (Exception $e) {
         $done[$key] = false;
@@ -723,7 +743,7 @@ function fphunt_chat_is_admin(PDO $pdo, $user) {
     if (!$user || $user['is_javelina']) return false;
     foreach (unserialize(FPHUNT_ADMINS) as $pair) {
         if ($pair[0] === $user['call']
-            && (int)$pair[1] === (int)$user['fpn']) return true;
+            && abs((int)$pair[1]) === abs((int)$user['fpn'])) return true;
     }
     $m = fphunt_lookup_member($pdo, $user['call'], $user['fpn']);
     if (!$m) return false;
@@ -873,7 +893,7 @@ function fphunt_chat_presence(PDO $pdo, $roomId = 1, $now = null) {
         $out = array();
         foreach ($s->fetchAll() as $r) {
             $out[] = array('callsign'=>$r['callsign'],
-                'fpn'=>(int)$r['fpn'],
+                'fpn'=>fphunt_fpn($r['fpn']),
                 'is_javelina'=>(bool)(int)$r['is_javelina'],
                 'is_bot'=>false);
         }
@@ -885,7 +905,7 @@ function fphunt_chat_shape($r) {
         'id' => (int)$r['id'],
         'room_id' => isset($r['room_id']) ? (int)$r['room_id'] : 1,
         'call' => $r['callsign'],
-        'fpn' => (int)$r['fpn'],
+        'fpn' => fphunt_fpn($r['fpn']),
         'body' => $r['body'],
         'created_at' => (int)$r['created_at'],
         'is_bot' => false,
@@ -947,7 +967,7 @@ function fphunt_chat_heartbeat(PDO $pdo, $user, $roomId = 1,
         }
         $sessionId = session_id();
     }
-    $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
+    $fpn = $user['is_javelina'] ? 0 : fphunt_fpn($user['fpn']);
     try {
         $s = $pdo->prepare("SELECT joined_at FROM hunt_presence
             WHERE callsign=:c");
@@ -997,7 +1017,7 @@ function fphunt_chat_send(PDO $pdo, $user, $roomId, $body, $now = null) {
     if (strlen($body) > $set['max_msg_bytes']) {
         $body = substr($body, 0, $set['max_msg_bytes']);
     }
-    $fpn = $user['is_javelina'] ? 0 : abs((int)$user['fpn']);
+    $fpn = $user['is_javelina'] ? 0 : fphunt_fpn($user['fpn']);
     try {
         $pdo->prepare("INSERT INTO hunt_messages
             (room_id,fpn,callsign,is_javelina,body,created_at)

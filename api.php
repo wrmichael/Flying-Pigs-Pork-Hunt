@@ -145,7 +145,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'callsign'=>fphunt_post('callsign'),
                 'freq_khz'=>fphunt_post('khz'),
                 'mode'=>fphunt_post('mode'),
-                'fpn'=>(int)preg_replace('/\D/','',fphunt_post('fp')),
+                'fpn'=>fphunt_fpn(preg_replace('/\D/','',fphunt_post('fp'))),
                 'state'=>fphunt_post('spc'), 'country'=>fphunt_post('country'),
                 'comment'=>fphunt_post('spot_comment'),
                 'heard'=>!empty($_POST['heard'])), $now);
@@ -161,7 +161,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'callsign'=>fphunt_post('callsign'),
             'freq_khz'=>fphunt_post('khz'),
             'mode'=>fphunt_post('mode'),
-            'fpn'=>(int)preg_replace('/\D/','',fphunt_post('fp')),
+            'fpn'=>fphunt_fpn(preg_replace('/\D/','',fphunt_post('fp'))),
             'state'=>fphunt_post('spc'), 'country'=>fphunt_post('country'),
             'comment'=>fphunt_post('spot_comment'),
             'heard'=>!empty($_POST['heard'])), $now);

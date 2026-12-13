@@ -9,6 +9,15 @@ default https://fpqrp.org/). Compact header with the club logo
 (`assets/flying-pigs-logo.svg`, also the favicon; larger on the
 splash) — real estate belongs to the hunt list.
 
+**FP numbers are negative** (e.g. FP -4286) everywhere here: hunt
+table, who-line, chat badges, quick-log/manual prefill (the FP#
+field shows -4286), roster lookup, the JSON API, the session, hunt
+chat presence/messages, and the Spot 'em cluster/DX Summit comment
+(`FP -2041 QRP ...`). Javelina is 0. Inputs accept either sign and
+are converted (stored negative in `qsos.fp` / `owner_fpn`, as
+awards already did); roster/spot rows of either sign are matched by
+magnitude, and the shared awards roster is never rewritten.
+
 ## Panels
 
 1. **🎯 On the air now (hero)** — one hunt list merging the spot

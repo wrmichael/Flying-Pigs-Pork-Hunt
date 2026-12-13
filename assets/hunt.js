@@ -170,7 +170,7 @@
       var cls = r.score >= 100 ? ' class="hot"' : (r.score > 0 ? ' class="warm"' : '');
       h += '<tr' + cls + '><td class="call">' + esc(r.call)
         + (r.is_you ? ' <span class="badge">you</span>' : '') + '</td>'
-        + '<td class="num col-fp">' + (r.fpn > 0 ? r.fpn : '-') + '</td>'
+        + '<td class="num col-fp">' + (r.fpn ? -Math.abs(r.fpn) : '-') + '</td>'
         + '<td class="col-name">' + esc(r.name) + '</td><td>' + esc(r.state) + '</td>'
         + '<td class="num freq">' + Number(r.freq).toFixed(1) + '</td>'
         + '<td>' + esc(r.band) + '</td><td>' + esc(r.mode) + '</td><td>';
@@ -315,7 +315,7 @@
       if (el) el.value = v == null ? '' : v;
     };
     set('callsign', r.call || '');
-    set('fp', r.fpn > 0 ? r.fpn : '');
+    set('fp', r.fpn ? -Math.abs(r.fpn) : '');
     set('name', r.name || '');
     set('spc', (r.state && r.state.length === 2) ? r.state : '');
     set('country', r.country || '');
@@ -458,11 +458,11 @@
         var form = document.getElementById('manualForm');
         if (data.matches && data.matches.length) {
           var m = data.matches[0];
-          if (!form.elements.fp.value) form.elements.fp.value = m.fpn;
+          if (!form.elements.fp.value) form.elements.fp.value = -Math.abs(m.fpn);
           if (!form.elements.name.value) form.elements.name.value = m.name;
           if (!form.elements.spc.value) form.elements.spc.value = m.state;
           if (!form.elements.country.value) form.elements.country.value = m.country;
-          if (hint) hint.textContent = '🐷 Flying Pig FP-' + m.fpn
+          if (hint) hint.textContent = '🐷 Flying Pig FP ' + (-Math.abs(m.fpn))
             + (data.matches.length > 1
               ? ' (note: ' + data.matches.length + ' roster rows for this call)' : '');
         } else if (hint) {
@@ -616,7 +616,7 @@
           + ('0' + t.getUTCMinutes()).slice(-2) + 'Z';
         var badges = '';
         if (m.is_javelina) badges = ' <span class="badge">Javelina</span>';
-        else if (m.fpn > 0) badges = ' <span class="dim">FP-' + m.fpn + '</span>';
+        else if (m.fpn) badges = ' <span class="dim">FP ' + (-Math.abs(m.fpn)) + '</span>';
         var div = document.createElement('div');
         div.className = 'dock-msg';
         div.innerHTML = '<span class="who">' + esc(m.call) + '</span>' + badges

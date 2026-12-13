@@ -34,7 +34,7 @@
 require_once __DIR__ . '/db.php';
 
 function fphunt_owner_fpn($user) {
-    return $user['is_javelina'] ? 0 : -abs((int)$user['fpn']);
+    return $user['is_javelina'] ? 0 : fphunt_fpn($user['fpn']);
 }
 function fphunt_bands() {
     return array('160M','80M','60M','40M','30M','20M','17M','15M','12M','10M','6M');
@@ -163,7 +163,7 @@ function fphunt_validate_qso($in) {
     }
     $c['fp'] = fphunt_parse_fp(isset($in['fp']) ? $in['fp'] : '');
     if ($c['fp'] !== '' && (abs((int)$c['fp']) < 1 || abs((int)$c['fp']) > 99999))
-        $errs[] = 'FP# must be between 1 and 99999, or left blank.';
+        $errs[] = 'FP# must be between -1 and -99999 (either sign accepted), or left blank.';
     $c['comment'] = trim(isset($in['comment']) ? $in['comment'] : '');
     if (strlen($c['comment']) > 200) $errs[] = 'Comment is too long.';
     $c['confirmed'] = !empty($in['confirmed']) ? 1 : 0;
@@ -315,7 +315,15 @@ function fphunt_recent_hunt_logs(PDO $pdo, $user, $now = null) {
         ORDER BY h.created_at DESC, h.id DESC LIMIT 20");
     $s->execute(array(':oc'=>$user['call'],':of'=>fphunt_owner_fpn($user),
         ':since'=>$since));
-    return $s->fetchAll();
+    $rows = $s->fetchAll();
+    foreach ($rows as &$r) {
+        // qsos.fp is stored negative; normalise any legacy row.
+        $digits = preg_replace('/\D/', '', (string)$r['fp']);
+        $r['fp'] = $digits === '' || (int)$digits === 0
+            ? (string)$r['fp'] : '-' . (int)$digits;
+    }
+    unset($r);
+    return $rows;
 }
 
 // Roster lookup for manual entry prefill. Living members only;
@@ -326,7 +334,7 @@ function fphunt_roster_lookup(PDO $pdo, $call) {
         return array();
     try {
         $s = $pdo->prepare("SELECT fpn,callsign,firstname,state FROM members
-            WHERE callsign=:c AND is_sk=0 ORDER BY fpn ASC LIMIT 5");
+            WHERE callsign=:c AND is_sk=0 ORDER BY ABS(fpn) ASC LIMIT 5");
         $s->execute(array(':c' => $call));
         $out = array();
         foreach ($s->fetchAll() as $r) {
@@ -335,7 +343,7 @@ function fphunt_roster_lookup(PDO $pdo, $call) {
             if (!fphunt_countable_spc($state) && strlen($state) > 2)
                 $country = ucwords(strtolower($state));
             if ($country === '') $country = fphunt_qrz_country($pdo, $call);
-            $out[] = array('call'=>$r['callsign'],'fpn'=>(int)$r['fpn'],
+            $out[] = array('call'=>$r['callsign'],'fpn'=>fphunt_fpn($r['fpn']),
                 'name'=>$r['firstname'],
                 'state'=>fphunt_countable_spc($state) ? $state : '',
                 'country'=>$country);
@@ -354,12 +362,12 @@ function fphunt_sanitise_comment($s, $max = 80) {
     if (strlen($s) > $max) $s = rtrim(substr($s, 0, $max));
     return $s;
 }
-// Default cluster comment, e.g. "FP 2041 QRP CW KY" (~30 chars).
+// Default cluster comment, e.g. "FP -2041 QRP CW KY" (~30 chars).
 function fphunt_spot_comment($spot, $max = 30) {
     if (isset($spot['comment']) && trim((string)$spot['comment']) !== '')
         return substr(fphunt_sanitise_comment($spot['comment'], 60), 0, $max);
     $parts = array();
-    if (!empty($spot['fpn']) && (int)$spot['fpn'] > 0) $parts[] = 'FP ' . (int)$spot['fpn'];
+    if (!empty($spot['fpn'])) $parts[] = 'FP ' . fphunt_fpn($spot['fpn']);
     $parts[] = 'QRP';
     if (!empty($spot['mode'])) $parts[] = strtoupper(trim((string)$spot['mode']));
     if (!empty($spot['state'])) $parts[] = strtoupper(trim((string)$spot['state']));

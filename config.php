@@ -123,14 +123,16 @@ fphunt_def('FPHUNT_ROOM_MAX_PER_CREATOR',3);
 fphunt_def('FPHUNT_ROOM_CREATE_COOLDOWN_MIN',0);
 fphunt_def('FPHUNT_CHAT_MAX_BYTES',500);
 fphunt_def('FPHUNT_CHAT_ENABLED',true);
-// Admins (callsign + positive FP number), same list as
+// Admins (callsign + FP number, negative; a positive value
+// in config.local.php also works - compared by magnitude),
+// same list as
 // awards/spot. Roster super/is_admin flag also grants admin
 // (KF8FCC via roster), exactly like awards.
 fphunt_def('FPHUNT_ADMINS', serialize(array(
-    array('N8IE', 6),      // Dan, Trustee
-    array('KB9BVN', 57),   // Brian, Contest Admin
-    array('W0EB', 616),    // Jim, Editor
-    array('AC9HP', 4286),  // Wayne, creator
+    array('N8IE', -6),      // Dan, Trustee
+    array('KB9BVN', -57),   // Brian, Contest Admin
+    array('W0EB', -616),    // Jim, Editor
+    array('AC9HP', -4286),  // Wayne, creator
 )));
 
 // --- DX cluster relay ("Spot 'em") ---------------------------
