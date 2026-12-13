@@ -92,7 +92,12 @@ splash) — real estate belongs to the hunt list.
    ("cluster relay is off — spot not sent"). Config constants
    mirror the spot page and auto-read `../spot/config.local.php`
    when present, so the two pages can't drift apart silently;
-   `hunt/config.local.php` overrides. Relay attempts are logged
+   `hunt/config.local.php` overrides (an `ssl://`/`tls://` host
+   prefix for TLS-wrapped nodes, often port 443, is inherited
+   as-is). `test_ok`/`sent` require a verified cluster session
+   (recognisable greeting/prompt back from the node); a silent
+   or TLS-garbage endpoint logs `failed`, a node error logs
+   `rejected` — never a false success. Relay attempts are logged
    in `hunt_spots` and mirrored into the spot page's
    `spot_relay_log` for its admin view. Rows show a
    "Spotted ✓ HH:MMZ" badge afterwards.

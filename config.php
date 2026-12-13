@@ -154,6 +154,8 @@ function fphunt_cluster_def($name, $spotName, $value) {
     }
 }
 fphunt_cluster_def('FPHUNT_CLUSTER_ENABLED','FPSPOT_CLUSTER_ENABLED',false);
+// Host may carry an ssl:// or tls:// prefix for TLS-wrapped
+// nodes (often port 443), inherited from the spot config as-is.
 fphunt_cluster_def('FPHUNT_CLUSTER_HOST','FPSPOT_CLUSTER_HOST','');
 fphunt_cluster_def('FPHUNT_CLUSTER_PORT','FPSPOT_CLUSTER_PORT',7300);
 fphunt_cluster_def('FPHUNT_CLUSTER_CALL','FPSPOT_CLUSTER_CALL','W8PIG');

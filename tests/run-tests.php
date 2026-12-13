@@ -325,6 +325,55 @@ $logText = file_exists($log) ? file_get_contents($log) : '';
 ok($st==='test_ok' && strpos($msg,'test mode')!==false
    && strpos($logText,'GOT: DX ')===false,
    'test mode: login only, no spot sent, clear message');
+// Silent endpoint in test mode: failed, never test_ok.
+$cfgHang = $cfgTest; $cfgHang['port']=17433;
+list($proc,$log) = start_mock('hang',17433);
+list($st,$msg) = fphunt_spot_em($pdo,$other,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+7200,$cfgHang);
+proc_terminate($proc); proc_close($proc);
+ok($st==='failed', 'silent endpoint test mode = failed, not test_ok');
+// TLS-garbage endpoint: failed with TLS hint in the log detail.
+$cfgGarbage = $cfg; $cfgGarbage['port']=17434;
+list($proc,$log) = start_mock('garbage',17434);
+list($st,$msg) = fphunt_spot_em($pdo,$other,array('callsign'=>'N8IE',
+    'freq_khz'=>7032,'mode'=>'CW','fpn'=>6,'state'=>'OH','heard'=>1),
+    $now+7300,$cfgGarbage);
+proc_close($proc);
+ok($st==='failed', 'TLS-garbage endpoint = failed');
+ok(strpos((string)$pdo->query("SELECT detail FROM hunt_spots ORDER BY id DESC LIMIT 1")
+    ->fetchColumn(), 'ssl://') !== false, 'garbage detail hints at ssl://');
+// Node rejects the spot: rejected, reply quoted.
+$cfgReject = $cfg; $cfgReject['port']=17435;
+list($proc,$log) = start_mock('reject',17435);
+list($st,$msg) = fphunt_spot_em($pdo,$other,array('callsign'=>'N8IE',
+    'freq_khz'=>7032,'mode'=>'CW','fpn'=>6,'state'=>'OH','heard'=>1),
+    $now+7400,$cfgReject);
+proc_close($proc);
+ok($st==='rejected', 'node error reply = rejected');
+// Not-registered login: rejected.
+$cfgNr = $cfg; $cfgNr['port']=17436;
+list($proc,$log) = start_mock('notregistered',17436);
+list($st,$msg) = fphunt_spot_em($pdo,$other,array('callsign'=>'N8IE',
+    'freq_khz'=>7032,'mode'=>'CW','fpn'=>6,'state'=>'OH','heard'=>1),
+    $now+7500,$cfgNr);
+proc_close($proc);
+ok($st==='rejected', 'not-registered login = rejected');
+// Verified session, no echo: sent, detail says so.
+$cfgNoecho = $cfg; $cfgNoecho['port']=17437;
+list($proc,$log) = start_mock('noecho',17437);
+list($st,$msg) = fphunt_spot_em($pdo,$other,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+7600,$cfgNoecho);
+proc_close($proc);
+ok($st==='sent', 'verified session, no echo = sent');
+ok(strpos((string)$pdo->query("SELECT detail FROM hunt_spots ORDER BY id DESC LIMIT 1")
+    ->fetchColumn(), 'no echo received') !== false, 'no-echo detail is honest');
+// Session-evidence unit checks.
+ok(fphunt_cluster_session_evidence("Welcome\r\nlogin: "), 'evidence: login prompt');
+ok(!fphunt_cluster_session_evidence("HTTP/1.1 403 Forbidden\r\nServer: nginx\r\n\r\n"),
+   'no evidence: HTTP 403');
+ok(!fphunt_cluster_session_evidence(''), 'no evidence: silence');
 // Spotted badge state on hunt list.
 list($hunt3,) = fphunt_hunt_list($pdo,$user,fphunt_worked_sets($pdo,$user,2026),$now+300);
 $ky3=null; foreach($hunt3 as $r) if($r['call']==='W4PIG') $ky3=$r;
