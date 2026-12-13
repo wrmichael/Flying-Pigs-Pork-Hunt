@@ -550,6 +550,165 @@ $stmtSet->execute(array(':k'=>'transport', ':v'=>'dxsummit'));
 ok(fphunt_cluster_cfg(null, $pdo)['transport'] === 'dxsummit',
    'transport inherited from spot admin settings');
 $pdo->exec("DELETE FROM spot_cluster_settings");
+// --- Spothole transport via cfg override: mock HTTP only ---
+// Fixed W8PIG spotter + upstream credentials (SSID call):
+// handling block included, secrets never in the log detail.
+$shCalls = array();
+$cfgSh = array_merge($cfg, array('transport'=>'spothole',
+    'spotter_mode'=>'fixed','fixed_call'=>'W8PIG','host'=>'',
+    'rate_exempt'=>'AC9HP',
+    'spothole_api_key'=>'test-api-key',
+    'spothole_home_node'=>'spothole.app:7300',
+    'spothole_cluster_call'=>'W8PIG-1',
+    'spothole_cluster_password'=>'test-cluster-pw',
+    'http'=>function ($m,$u,$b,$h,$t) use (&$shCalls) {
+        $shCalls[] = array($m,$u,$b,implode(' ', $h));
+        return array(201, 'OK', '');
+    }));
+list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA',
+    'power'=>5,'heard'=>1), $now+9500,$cfgSh);
+$shBody = json_decode($shCalls[0][2], true);
+$shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='sent' && strpos($msg,'via Spothole as W8PIG')!==false,
+   'spothole spot em sent as fixed W8PIG');
+ok($shCalls[0][0]==='POST'
+   && $shCalls[0][1]==='https://spothole.app/api/v1/spot'
+   && strpos($shCalls[0][3],'X-API-Key: test-api-key')!==false,
+   'spothole POSTs to API with X-API-Key header');
+ok($shBody['spot']['dx_call']==='K3TEA'
+   && $shBody['spot']['de_call']==='W8PIG'
+   && $shBody['spot']['freq']===10116000
+   && $shBody['spot']['time']===$now+9500
+   && $shBody['spot']['mode']==='CW'
+   && $shBody['spot']['activities']===array('QRP')
+   && $shBody['spot']['comment']==='FP -5173 QRP CW 5W PA',
+   'spothole payload shape (Hz, epoch, QRP, comment)');
+ok($shBody['handling']['upstream_providers']===array('Cluster')
+   && $shBody['handling']['upstream_credentials']['Cluster']
+       === array('home_node'=>'spothole.app:7300',
+           'callsign'=>'W8PIG-1','password'=>'test-cluster-pw'),
+   'spothole upstream Cluster credentials included (SSID ok)');
+ok(strpos($shDetail,'upstream Cluster via spothole.app:7300 as W8PIG-1')!==false
+   && strpos($shDetail,'test-cluster-pw')===false
+   && strpos($shDetail,'test-api-key')===false,
+   'spothole log detail honest, secrets never logged');
+// Member mode: de_call is the hunter, credential call W8PIG-1
+// does not match -> Spothole only, no handling block.
+$shCalls = array();
+$cfgShMember = $cfgSh; $cfgShMember['spotter_mode'] = 'member';
+list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>14074,'mode'=>'Digital','fpn'=>5173,'state'=>'PA',
+    'heard'=>1), $now+9600,$cfgShMember);
+$shBody = json_decode($shCalls[0][2], true);
+$shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='sent' && strpos($msg,'via Spothole as AC9HP')!==false
+   && $shBody['spot']['de_call']==='AC9HP'
+   && $shBody['spot']['mode']==='DATA'
+   && !isset($shBody['handling'])
+   && strpos($shDetail,'Spothole only, no upstream Cluster')!==false
+   && strpos($shDetail,'does not match spotter AC9HP')!==false,
+   'spothole member mode: hunter de_call, DATA mode, no upstream');
+// No upstream password: Spothole only even in fixed mode.
+$shCalls = array();
+$cfgShNoPw = $cfgSh; $cfgShNoPw['spothole_cluster_password'] = '';
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9700,$cfgShNoPw);
+$shBody = json_decode($shCalls[0][2], true);
+$shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='sent' && !isset($shBody['handling'])
+   && strpos($shDetail,'upstream cluster password not set')!==false,
+   'spothole no upstream password: Spothole only, honest detail');
+// Missing API key: failed, no HTTP call at all.
+$shCalls = array();
+$cfgShNoKey = $cfgSh; $cfgShNoKey['spothole_api_key'] = '';
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9800,$cfgShNoKey);
+$shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='failed' && $shCalls===array()
+   && strpos($shDetail,'Spothole API key not configured')!==false,
+   'spothole missing API key = failed, no POST');
+// 401/422 = rejected quoting body; 500/timeout = failed.
+foreach (array(array(401,'Invalid API key','rejected'),
+    array(422,'freq is invalid','rejected'),
+    array(500,'oops','failed')) as $i=>$case) {
+    $cfgShCase = $cfgSh;
+    $cfgShCase['http'] = function ($m,$u,$b,$h,$t) use ($case) {
+        return array($case[0], $case[1], ''); };
+    list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+        'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+        $now+9900+$i*100,$cfgShCase);
+    $shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+        ORDER BY id DESC LIMIT 1")->fetchColumn();
+    ok($st===$case[2] && strpos($shDetail,'HTTP '.$case[0])!==false
+       && strpos($shDetail,$case[1])!==false,
+       'spothole HTTP '.$case[0].' = '.$case[2].' quoting body');
+}
+$cfgShDown = $cfgSh;
+$cfgShDown['http'] = function ($m,$u,$b,$h,$t) {
+    return array(0, '', 'Connection timed out'); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+10200,$cfgShDown);
+ok($st==='failed', 'spothole timeout = failed');
+// Test mode: GET /options only, no POST, key/creds presence.
+$shCalls = array();
+$cfgShTest = $cfgSh; $cfgShTest['test_mode'] = true;
+$cfgShTest['http'] = function ($m,$u,$b,$h,$t) use (&$shCalls) {
+    $shCalls[] = array($m,$u); return array(200, '{}', ''); };
+list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+10300,$cfgShTest);
+$shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='test_ok'
+   && $shCalls===array(array('GET','https://spothole.app/api/v1/options'))
+   && strpos($shDetail,'API key set')!==false
+   && strpos($shDetail,'upstream Cluster via spothole.app:7300')!==false
+   && strpos($shDetail,'test-api-key')===false
+   && strpos($shDetail,'test-cluster-pw')===false,
+   'spothole test mode: GET options only, presence, no secrets');
+// Test mode without a key: reachable but failed, still no POST.
+$shCalls = array();
+$cfgShTestNoKey = $cfgShTest; $cfgShTestNoKey['spothole_api_key'] = '';
+$cfgShTestNoKey['http'] = function ($m,$u,$b,$h,$t) use (&$shCalls) {
+    $shCalls[] = $m; return array(200, '{}', ''); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+10400,$cfgShTestNoKey);
+$shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='failed' && $shCalls===array('GET')
+   && strpos($shDetail,'Spothole API key not configured')!==false,
+   'spothole test mode missing key = failed, GET only');
+// Mode mapping + comment units.
+ok(fphunt_spothole_mode('LSB')==='SSB'
+   && fphunt_spothole_mode('FT8')==='FT8'
+   && fphunt_spothole_mode('RTTY')==='RTTY'
+   && fphunt_spothole_mode('SSTV')===''
+   && fphunt_spothole_base_call('W8PIG-1')==='W8PIG',
+   'spothole mode enum + base call mapping');
+// Spothole settings inherited from spot admin DB rows.
+foreach (array('transport'=>'spothole',
+    'spothole_api_key'=>'db-key',
+    'spothole_home_node'=>'node.example:7300',
+    'spothole_cluster_call'=>'W8PIG-2',
+    'spothole_cluster_password'=>'db-pw') as $k=>$v)
+    $stmtSet->execute(array(':k'=>$k, ':v'=>$v));
+$cfgShDb = fphunt_cluster_cfg(null, $pdo);
+ok($cfgShDb['transport']==='spothole'
+   && $cfgShDb['spothole_api_key']==='db-key'
+   && $cfgShDb['spothole_home_node']==='node.example:7300'
+   && $cfgShDb['spothole_cluster_call']==='W8PIG-2'
+   && $cfgShDb['spothole_cluster_password']==='db-pw',
+   'spothole settings inherited from spot admin settings');
+$pdo->exec("DELETE FROM spot_cluster_settings");
 
 
 // ============ PSK Reporter rows + mode filters ============

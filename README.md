@@ -12,7 +12,7 @@ splash) — real estate belongs to the hunt list.
 **FP numbers are negative** (e.g. FP -4286) everywhere here: hunt
 table, who-line, chat badges, quick-log/manual prefill (the FP#
 field shows -4286), roster lookup, the JSON API, the session, hunt
-chat presence/messages, and the Spot 'em cluster/DX Summit comment
+chat presence/messages, and the Spot 'em cluster/DX Summit/Spothole comment
 (`FP -2041 QRP ...`). Javelina is 0. Inputs accept either sign and
 are converted (stored negative in `qsos.fp` / `owner_fpn`, as
 awards already did); roster/spot rows of either sign are matched by
@@ -93,10 +93,11 @@ magnitude, and the shared awards roster is never rewritten.
    station is normal cluster etiquette (unlike self-spotting);
    the form still asks you to affirm you actually heard/worked
    them, since cluster spots must be real reports. Relay reuses
-   the spotting page's design/config: telnet `DX` command or
-   DX Summit web spot over HTTPS (transport chosen on the spot
-   page admin; for hosting that blocks telnet ports — web spots
-   propagate with a `-@` spotter suffix), spotter per spotter
+   the spotting page's design/config: telnet `DX` command,
+   DX Summit web spot, or Spothole API spot over HTTPS
+   (transport chosen on the spot page admin; for hosting that
+   blocks telnet ports — DX Summit web spots propagate with a
+   `-@` spotter suffix), spotter per spotter
    mode (fixed **W8PIG** or the hunter's own call), ships
    **disabled + test mode**, one relay per member per 10 min
    plus a same-station repeat guard (both skipped for callsigns in
@@ -106,8 +107,9 @@ magnitude, and the shared awards roster is never rewritten.
    telnet injection, failures non-fatal with a clear message
    ("cluster relay is off — spot not sent"). Relay settings are
    edited once on the spotting page admin (transport
-   telnet/dxsummit, host, port, spotter mode fixed/member, test
-   connection) and stored in the shared
+   telnet/dxsummit/spothole, host, port, spotter mode
+   fixed/member, Spothole API key + upstream Cluster
+   credentials, test connection) and stored in the shared
    `spot_cluster_settings` table, which hunt inherits; hunt
    admin shows them read-only. Config constants
    mirror the spot page and auto-read `../spot/config.local.php`
@@ -123,7 +125,26 @@ magnitude, and the shared awards roster is never rewritten.
    POSTs JSON and `sent` requires DX Summit's `{"status":"ok"}`.
    The endpoint is undocumented (verified from dxsummit.fi's own
    JS 2026-12-13) — see the spotting page README for setup and
-   the courtesy-note recommendation. `test_ok`/`sent` require a verified cluster session
+   the courtesy-note recommendation; DX Summit stays available
+   as the backup transport. On the **Spothole** transport
+   (spothole.app, documented API — key from M0TRT, entered once
+   on the spot page admin and inherited here like every other
+   relay setting; hunt admin shows key/password set/not set
+   only, and neither secret is ever logged), a real spot POSTs
+   JSON with an `X-API-Key` header and `sent` requires HTTP
+   201; 401/403/422 log `rejected` quoting the response body,
+   anything else `failed`, and a missing key logs `failed`
+   ("Spothole API key not configured") without posting. Test
+   mode probes `GET /api/v1/options` and reports key/credential
+   presence only — no spot submitted. Spothole can re-post to
+   a DX cluster node via upstream Cluster credentials
+   (home node default `spothole.app:7300`), but only when the
+   credential callsign's base matches the spotter — so
+   upstream needs **fixed W8PIG spotter mode** (an SSID like
+   `W8PIG-1` is fine); in member mode, or with no upstream
+   password set, spots go to Spothole only and the relay log
+   says so. Comment is `FP -nnnn QRP <mode> <power>W <state>`
+   (power when known, ~60 chars). `test_ok`/`sent` require a verified cluster session
    (recognisable greeting/prompt back from the node); a silent
    or TLS-garbage endpoint logs `failed`, a node error logs
    `rejected` — never a false success. Relay attempts are logged
@@ -233,7 +254,7 @@ Force a brand regardless of URL in config.local.php:
 
 ## Tests
 
-`php tests/run-tests.php` — 128 tests (incl. hunt/chase brand detection, wording swap, room-name rules): the original 23
+`php tests/run-tests.php` — the full suite (incl. hunt/chase brand detection, wording swap, room-name rules): the original 23
 (counting, merge, badges, sort, degradation) plus hunt logging
 (insert correctness, negative FP#, Digital/dB, DX row, US-country
 drop, validation rejects, exact-dupe block, same-day confirm,
@@ -244,7 +265,10 @@ lookup incl. SK exclusion, non-member log), and spot-'em
 messaging, heard affirmation, own-call/logged-out blocks, mock
 cluster send + W8PIG login + DX command, relay-log mirror,
 spot-only creates no QSO, actor + same-station rate limits,
-spotted badge), PSK Reporter rows (badge, heard-by/best-SNR,
+spotted badge; DX Summit + Spothole transports via mock HTTP —
+payload shape, upstream-credential rules, missing-key/
+401/422/500 handling, test-mode GET-only, settings
+inheritance, secrets never logged), PSK Reporter rows (badge, heard-by/best-SNR,
 digital merge, needed-state badge, FT8 prefill mapping), mode
 classification, and hunt chat rooms (Hunt HQ seeding, Sty
 isolation, send/history/incremental, room create/duplicate/

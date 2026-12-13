@@ -14,10 +14,11 @@
 // from the spot rides in the comment when present.
 //
 // Spotting reuses the spotting page's relay design/config
-// (telnet DX command, spotter W8PIG in fixed mode or the
-// hunter's own call in member mode, disabled + test mode by
-// default, per-member 10-min rate limit, comment sanitised
-// against telnet injection). Effective settings come from the
+// (telnet DX command, DX Summit web spot, or Spothole API
+// spot; spotter W8PIG in fixed mode or the hunter's own call
+// in member mode, disabled + test mode by default, per-member
+// 10-min rate limit, comment sanitised against telnet
+// injection). Effective settings come from the
 // spot page admin (spot_cluster_settings table in the shared
 // DB) when present, else config constants mirrored in
 // config.php / auto-read from ../spot/config.local.php.
@@ -388,8 +389,19 @@ function fphunt_spot_command($spot) {
 function fphunt_cluster_cfg($override = null, $pdo = null) {
     $cfg = array('enabled'=>(bool)FPHUNT_CLUSTER_ENABLED,
         'transport'=>defined('FPHUNT_CLUSTER_TRANSPORT')
-            && FPHUNT_CLUSTER_TRANSPORT === 'dxsummit'
-            ? 'dxsummit' : 'telnet',
+            && in_array(FPHUNT_CLUSTER_TRANSPORT,
+                array('dxsummit','spothole'), true)
+            ? FPHUNT_CLUSTER_TRANSPORT : 'telnet',
+        'spothole_api_key'=>defined('FPHUNT_SPOTHOLE_API_KEY')
+            ? trim((string)FPHUNT_SPOTHOLE_API_KEY) : '',
+        'spothole_home_node'=>defined('FPHUNT_SPOTHOLE_HOME_NODE')
+            && trim((string)FPHUNT_SPOTHOLE_HOME_NODE) !== ''
+            ? trim((string)FPHUNT_SPOTHOLE_HOME_NODE)
+            : 'spothole.app:7300',
+        'spothole_cluster_call'=>defined('FPHUNT_SPOTHOLE_CLUSTER_CALL')
+            ? fphunt_norm_call(FPHUNT_SPOTHOLE_CLUSTER_CALL) : 'W8PIG',
+        'spothole_cluster_password'=>defined('FPHUNT_SPOTHOLE_CLUSTER_PASSWORD')
+            ? (string)FPHUNT_SPOTHOLE_CLUSTER_PASSWORD : '',
         'host'=>trim((string)FPHUNT_CLUSTER_HOST),
         'port'=>(int)FPHUNT_CLUSTER_PORT,
         'call'=>fphunt_norm_call(FPHUNT_CLUSTER_CALL),
@@ -411,7 +423,9 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
         try {
             $keys = array('enabled','test_mode','transport','host','port',
                 'spotter_mode','fixed_call','password',
-                'min_interval','rate_exempt','tls_verify');
+                'min_interval','rate_exempt','tls_verify',
+                'spothole_api_key','spothole_home_node',
+                'spothole_cluster_call','spothole_cluster_password');
             $overrode = false;
             foreach ($pdo->query("SELECT key,value FROM spot_cluster_settings")
                      as $r) {
@@ -428,7 +442,24 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
     foreach (array('enabled','test_mode','tls_verify') as $k)
         $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
     $cfg['transport'] = isset($cfg['transport'])
-        && $cfg['transport'] === 'dxsummit' ? 'dxsummit' : 'telnet';
+        && in_array($cfg['transport'],
+            array('dxsummit','spothole'), true)
+        ? $cfg['transport'] : 'telnet';
+    // Spothole settings (secrets kept as-is, never displayed
+    // or logged; admin shows set/not set only). An explicitly
+    // blank cluster call stays blank (= no upstream); only a
+    // blank home node falls back to the Spothole node.
+    $cfg['spothole_api_key'] = isset($cfg['spothole_api_key'])
+        ? trim((string)$cfg['spothole_api_key']) : '';
+    $cfg['spothole_home_node'] = isset($cfg['spothole_home_node'])
+        && trim((string)$cfg['spothole_home_node']) !== ''
+        ? trim((string)$cfg['spothole_home_node'])
+        : 'spothole.app:7300';
+    $cfg['spothole_cluster_call'] = isset($cfg['spothole_cluster_call'])
+        ? fphunt_norm_call($cfg['spothole_cluster_call']) : '';
+    $cfg['spothole_cluster_password'] =
+        isset($cfg['spothole_cluster_password'])
+        ? (string)$cfg['spothole_cluster_password'] : '';
     $cfg['host'] = trim((string)$cfg['host']);
     $cfg['port'] = (int)$cfg['port'];
     if ($cfg['port'] < 1 || $cfg['port'] > 65535) $cfg['port'] = 7300;
@@ -832,6 +863,219 @@ function fphunt_dxsummit_test($cfg, $spot, $deCall) {
     return array('failed', 'DX Summit endpoint answered HTTP ' . $code
         . '; no spot submitted.');
 }
+// --- Spothole transport (mirrors spot page) ------------------
+// POST JSON to https://spothole.app/api/v1/spot (OpenAPI
+// verified 2026-12-13): {spot:{dx_call,de_call,freq (Hz),
+// time (epoch),mode,comment,activities:['QRP']},
+// handling:{upstream_providers:['Cluster'],
+// upstream_credentials:{Cluster:{home_node,callsign,
+// password}}}} with an X-API-Key header (key from M0TRT).
+// Required: dx_call, de_call, freq, time. Mode enum CW, SSB,
+// AM, FM, FT8, FT4, RTTY, DATA. 201 "OK" = sent; 401 (bad
+// key) / 403 / 422 = rejected quoting the body; anything else
+// = failed. Upstream Cluster credentials are included only
+// when a cluster password is set AND the credential call's
+// base matches de_call (SSID allowed) - in practice fixed
+// W8PIG spotter mode; member mode spots go to Spothole only
+// and the log detail says so honestly. The API key and
+// cluster password are never displayed or logged.
+// $cfg['http'] may inject a test callable, same signature as
+// the DX Summit transport.
+function fphunt_spothole_url() {
+    return defined('FPHUNT_SPOTHOLE_URL') && FPHUNT_SPOTHOLE_URL !== ''
+        ? (string)FPHUNT_SPOTHOLE_URL
+        : 'https://spothole.app/api/v1/spot';
+}
+function fphunt_spothole_options_url() {
+    $url = fphunt_spothole_url();
+    return preg_match('#/spot$#', $url)
+        ? preg_replace('#/spot$#', '/options', $url)
+        : rtrim($url, '/') . '/options';
+}
+// Hunt/spot mode -> Spothole mode enum; '' = omit the field
+// (mode is optional; an unmappable mode must not 422).
+function fphunt_spothole_mode($mode) {
+    $m = strtoupper(trim((string)$mode));
+    if (in_array($m, array('CW','SSB','AM','FM','FT8','FT4','RTTY'), true))
+        return $m;
+    if ($m === 'LSB' || $m === 'USB') return 'SSB';
+    if (in_array($m, array('DIGITAL','DIGI','DATA','PSK','PSK31',
+        'PSK63','JS8','JT65','JT9','MSK144','FT8/FT4'), true))
+        return 'DATA';
+    return '';
+}
+// "FP -5173 QRP CW 5W PA" (power only when known), cap ~60.
+function fphunt_spothole_comment($spot) {
+    if (isset($spot['comment']) && trim((string)$spot['comment']) !== '')
+        return fphunt_sanitise_comment($spot['comment'], 60);
+    $parts = array();
+    if (!empty($spot['fpn'])) $parts[] = 'FP ' . fphunt_fpn($spot['fpn']);
+    $parts[] = 'QRP';
+    $mode = fphunt_spothole_mode(isset($spot['mode']) ? $spot['mode'] : '');
+    if ($mode !== '') $parts[] = $mode;
+    elseif (!empty($spot['mode']))
+        $parts[] = strtoupper(trim((string)$spot['mode']));
+    $power = isset($spot['power']) ? $spot['power']
+        : (isset($spot['power_w']) ? $spot['power_w'] : null);
+    if (is_numeric($power) && (float)$power > 0) {
+        $w = rtrim(rtrim(number_format((float)$power, 2, '.', ''), '0'), '.');
+        $parts[] = $w . 'W';
+    } elseif (is_string($power)
+        && preg_match('/^(\d+(?:\.\d+)?)\s*W$/i', trim($power), $pm)
+        && (float)$pm[1] > 0) {
+        $parts[] = $pm[1] . 'W';
+    }
+    if (!empty($spot['state'])) $parts[] = strtoupper(trim((string)$spot['state']));
+    elseif (!empty($spot['country'])) $parts[] = trim((string)$spot['country']);
+    return fphunt_sanitise_comment(implode(' ', $parts), 60);
+}
+// Base callsign: strip SSID and any /suffix (W8PIG-1 -> W8PIG).
+function fphunt_spothole_base_call($call) {
+    $c = fphunt_norm_call($call);
+    $c = preg_replace('#/.*$#', '', $c);
+    return preg_replace('/-\d+$/', '', $c);
+}
+// Decide upstream Cluster handling for this spotter.
+// Returns [included, note]: note explains either way for the
+// relay log (never contains the password).
+function fphunt_spothole_upstream($cfg, $deCall) {
+    $credCall = isset($cfg['spothole_cluster_call'])
+        ? fphunt_norm_call($cfg['spothole_cluster_call']) : '';
+    $homeNode = isset($cfg['spothole_home_node'])
+        ? trim((string)$cfg['spothole_home_node']) : '';
+    if (!isset($cfg['spothole_cluster_password'])
+        || (string)$cfg['spothole_cluster_password'] === '')
+        return array(false, 'Spothole only, no upstream Cluster '
+            . '(upstream cluster password not set)');
+    if ($credCall === '' || $homeNode === ''
+        || fphunt_spothole_base_call($credCall)
+            !== fphunt_spothole_base_call($deCall))
+        return array(false, 'Spothole only, no upstream Cluster '
+            . '(upstream credential call '
+            . ($credCall === '' ? '(blank)' : $credCall)
+            . ' does not match spotter ' . fphunt_norm_call($deCall)
+            . ' - upstream needs fixed W8PIG spotter mode)');
+    return array(true, 'upstream Cluster via ' . $homeNode
+        . ' as ' . $credCall);
+}
+function fphunt_spothole_payload($cfg, $spot, $deCall, $now = null) {
+    $inner = array(
+        'dx_call' => fphunt_norm_call($spot['callsign']),
+        'de_call' => fphunt_norm_call($deCall),
+        'freq' => (int)round((float)$spot['freq_khz'] * 1000),
+        'time' => $now === null ? time() : (int)$now,
+        'comment' => fphunt_spothole_comment($spot),
+        'activities' => array('QRP'),
+    );
+    $mode = fphunt_spothole_mode(isset($spot['mode']) ? $spot['mode'] : '');
+    if ($mode !== '') $inner['mode'] = $mode;
+    $payload = array('spot' => $inner);
+    list($upstream, $note) = fphunt_spothole_upstream($cfg, $deCall);
+    if ($upstream) {
+        $payload['handling'] = array(
+            'upstream_providers' => array('Cluster'),
+            'upstream_credentials' => array('Cluster' => array(
+                'home_node' => trim((string)$cfg['spothole_home_node']),
+                'callsign' => fphunt_norm_call($cfg['spothole_cluster_call']),
+                'password' => (string)$cfg['spothole_cluster_password'],
+            )),
+        );
+    }
+    return array($payload, $upstream, $note);
+}
+function fphunt_spothole_headers($cfg) {
+    $headers = array(
+        'Content-Type: application/json',
+        'Accept: application/json, text/plain, */*',
+        'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club; https://fpqrp.org/)',
+    );
+    if (isset($cfg['spothole_api_key'])
+        && trim((string)$cfg['spothole_api_key']) !== '')
+        $headers[] = 'X-API-Key: ' . trim((string)$cfg['spothole_api_key']);
+    return $headers;
+}
+// Belt and braces: a quoted server body/error must never leak
+// the API key or cluster password into the relay log.
+function fphunt_spothole_scrub($text, $cfg) {
+    foreach (array('spothole_api_key','spothole_cluster_password') as $k) {
+        if (isset($cfg[$k]) && (string)$cfg[$k] !== '')
+            $text = str_replace((string)$cfg[$k], '(redacted)', (string)$text);
+    }
+    return (string)$text;
+}
+function fphunt_spothole_http($method, $url, $body, $headers, $timeout) {
+    // Same generic HTTPS helper as the DX Summit transport.
+    return fphunt_dxsummit_http($method, $url, $body, $headers, $timeout);
+}
+// Returns [status, detail]: sent|rejected|failed.
+function fphunt_spothole_submit($cfg, $spot, $deCall, $now = null) {
+    if (!isset($cfg['spothole_api_key'])
+        || trim((string)$cfg['spothole_api_key']) === '')
+        return array('failed', 'Spothole API key not configured '
+            . '(an admin enters the key from M0TRT in the spot page '
+            . 'relay settings); spot not sent.');
+    $http = isset($cfg['http']) && is_callable($cfg['http'])
+        ? $cfg['http'] : 'fphunt_spothole_http';
+    list($payload, $upstream, $note) =
+        fphunt_spothole_payload($cfg, $spot, $deCall, $now);
+    list($code, $resp, $err) = call_user_func($http, 'POST',
+        fphunt_spothole_url(), json_encode($payload),
+        fphunt_spothole_headers($cfg), 8);
+    $code = (int)$code;
+    $quote = fphunt_cluster_quote(
+        fphunt_spothole_scrub($err !== '' ? $err : $resp, $cfg), 160);
+    if ($code === 201)
+        return array('sent', 'Sent via Spothole (spothole.app) as '
+            . $payload['spot']['de_call'] . ' (' . $note . ').');
+    if (in_array($code, array(401, 403, 422), true))
+        return array('rejected', 'Spothole rejected the spot as '
+            . $payload['spot']['de_call'] . ' (HTTP ' . $code . '): '
+            . $quote . '; spot not sent.');
+    if ($err !== '' || $code === 0)
+        return array('failed', 'Spothole HTTPS POST failed: '
+            . $quote . '; spot not sent.');
+    return array('failed', 'Spothole answered HTTP ' . $code . ': '
+        . $quote . '; spot not sent.');
+}
+// Test mode: GET /api/v1/options reachability + key/credential
+// presence only, NO post. Returns [status, detail]:
+// test_ok|failed. Secrets are reported set/not set only.
+function fphunt_spothole_test($cfg, $spot, $deCall, $now = null) {
+    $http = isset($cfg['http']) && is_callable($cfg['http'])
+        ? $cfg['http'] : 'fphunt_spothole_http';
+    list($payload, $upstream, $note) =
+        fphunt_spothole_payload($cfg, $spot, $deCall, $now);
+    if (!fphunt_valid_callsign($payload['spot']['de_call'])
+        || !fphunt_valid_callsign($payload['spot']['dx_call'])
+        || $payload['spot']['freq'] <= 0)
+        return array('failed', 'Spothole payload would be invalid ('
+            . 'de_call ' . $payload['spot']['de_call'] . ', dx_call '
+            . $payload['spot']['dx_call'] . ', freq '
+            . $payload['spot']['freq'] . ' Hz); no spot submitted.');
+    list($code, $resp, $err) = call_user_func($http, 'GET',
+        fphunt_spothole_options_url(), null,
+        fphunt_spothole_headers($cfg), 8);
+    $code = (int)$code;
+    if ($err !== '' || $code === 0)
+        return array('failed', 'Spothole endpoint unreachable: '
+            . fphunt_sanitise_comment(fphunt_spothole_scrub(
+                $err !== '' ? $err : 'no HTTP response', $cfg), 180)
+            . '; no spot submitted.');
+    if ($code < 200 || $code >= 500)
+        return array('failed', 'Spothole endpoint answered HTTP '
+            . $code . '; no spot submitted.');
+    $keySet = isset($cfg['spothole_api_key'])
+        && trim((string)$cfg['spothole_api_key']) !== '';
+    if (!$keySet)
+        return array('failed', 'Spothole endpoint reachable (HTTP '
+            . $code . ') but Spothole API key not configured '
+            . '(an admin enters the key from M0TRT in the spot page '
+            . 'relay settings); no spot submitted.');
+    return array('test_ok', 'Spothole endpoint reachable (HTTP '
+        . $code . '), API key set, payload valid as '
+        . $payload['spot']['de_call'] . ' (' . $note
+        . '); no spot submitted (test).');
+}
 // Spot another station. $spot: callsign, freq_khz, mode, fpn,
 // state, country, comment, heard (etiquette affirmation).
 // Returns [status, message]: sent|test_ok|disabled|
@@ -861,7 +1105,7 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
     $cfg = fphunt_cluster_cfg($cfgOverride, $pdo);
     $loginCall = fphunt_cluster_login_call($cfg, $user['call']);
     if (!$cfg['enabled']
-        || ($cfg['transport'] !== 'dxsummit' && $cfg['host'] === '')) {
+        || ($cfg['transport'] === 'telnet' && $cfg['host'] === '')) {
         fphunt_spot_log($pdo,$user,$spot,'disabled',
             'Cluster relay not enabled/configured.',$command,$now);
         return array('disabled', 'Cluster relay is off - spot not sent. '
@@ -925,6 +1169,30 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
             return array('rejected', 'DX Summit rejected the spot - '
                 . 'not sent. An admin can check the relay log.');
         return array('failed', 'DX Summit relay failed - spot not sent. '
+            . 'An admin can check the relay log.');
+    }
+    if ($cfg['transport'] === 'spothole') {
+        if ($cfg['test_mode']) {
+            list($st, $detail) = fphunt_spothole_test($cfg, $spot, $loginCall, $now);
+            fphunt_spot_log($pdo,$user,$spot,$st,
+                'Test mode: ' . $detail, $command, $now);
+            return array($st, $st === 'test_ok'
+                ? 'Cluster relay is in test mode - Spothole reachable, '
+                    . 'API key set, payload valid, but no spot was sent yet.'
+                : 'Spothole relay test failed - spot not sent. '
+                    . 'An admin can check the relay log.');
+        }
+        list($st, $detail) = fphunt_spothole_submit($cfg, $spot, $loginCall, $now);
+        fphunt_spot_log($pdo,$user,$spot,$st,$detail,$command,$now);
+        if ($st === 'sent')
+            return array('sent', 'Spotted ' . $call . ' via Spothole as '
+                . $loginCall . ' - other piggies can '
+                . fphunt_brand_word('verb') . ' them now. '
+                . 'It should appear on DXWatch shortly.');
+        if ($st === 'rejected')
+            return array('rejected', 'Spothole rejected the spot - '
+                . 'not sent. An admin can check the relay log.');
+        return array('failed', 'Spothole relay failed - spot not sent. '
             . 'An admin can check the relay log.');
     }
     $errDetail = '';

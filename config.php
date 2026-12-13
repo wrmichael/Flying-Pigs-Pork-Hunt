@@ -156,11 +156,28 @@ function fphunt_cluster_def($name, $spotName, $value) {
     }
 }
 fphunt_cluster_def('FPHUNT_CLUSTER_ENABLED','FPSPOT_CLUSTER_ENABLED',false);
-// Transport 'telnet'|'dxsummit' (HTTPS web spot; see spot
-// config.php). Normally set live on the spot page admin and
-// inherited via spot_cluster_settings; this is the fallback.
+// Transport 'telnet'|'dxsummit'|'spothole' (HTTPS web spots;
+// see spot config.php). Normally set live on the spot page
+// admin and inherited via spot_cluster_settings; this is the
+// fallback.
 fphunt_cluster_def('FPHUNT_CLUSTER_TRANSPORT','FPSPOT_CLUSTER_TRANSPORT','telnet');
 fphunt_cluster_def('FPHUNT_DXSUMMIT_URL','FPSPOT_DXSUMMIT_URL','https://www.dxsummit.fi/api/v1/spots');
+// Spothole (spothole.app) API: POST JSON spot with X-API-Key
+// header; the key comes from M0TRT (Spothole) and is normally
+// entered once on the spot page admin (spot_cluster_settings
+// keys spothole_api_key / spothole_home_node /
+// spothole_cluster_call / spothole_cluster_password, inherited
+// by hunt). These constants are only the fallback - secrets
+// belong in config.local.php, never in shipped files. The
+// upstream Cluster credentials let Spothole re-post the spot
+// to a DX cluster node; the credential callsign's base must
+// match the spotter (de_call), so upstream works in fixed
+// W8PIG spotter mode (SSID on the credential call is fine).
+fphunt_cluster_def('FPHUNT_SPOTHOLE_URL','FPSPOT_SPOTHOLE_URL','https://spothole.app/api/v1/spot');
+fphunt_cluster_def('FPHUNT_SPOTHOLE_API_KEY','FPSPOT_SPOTHOLE_API_KEY','');
+fphunt_cluster_def('FPHUNT_SPOTHOLE_HOME_NODE','FPSPOT_SPOTHOLE_HOME_NODE','spothole.app:7300');
+fphunt_cluster_def('FPHUNT_SPOTHOLE_CLUSTER_CALL','FPSPOT_SPOTHOLE_CLUSTER_CALL','W8PIG');
+fphunt_cluster_def('FPHUNT_SPOTHOLE_CLUSTER_PASSWORD','FPSPOT_SPOTHOLE_CLUSTER_PASSWORD','');
 // Host may carry an ssl:// or tls:// prefix for TLS-wrapped
 // nodes (often port 443), inherited from the spot config as-is.
 fphunt_cluster_def('FPHUNT_CLUSTER_HOST','FPSPOT_CLUSTER_HOST','');
