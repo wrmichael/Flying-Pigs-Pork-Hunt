@@ -284,7 +284,8 @@ function start_mock($mode,$port) {
 }
 $cfg = array('enabled'=>true,'host'=>'127.0.0.1','port'=>17431,
     'call'=>'W8PIG','password'=>'','test_mode'=>false,
-    'min_interval'=>10,'connect_timeout'=>3,'read_timeout'=>2);
+    'min_interval'=>10,'rate_exempt'=>'','tls_verify'=>false,
+    'connect_timeout'=>3,'read_timeout'=>2);
 list($proc,$log) = start_mock('ok',17431);
 list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'W4PIG',
     'freq_khz'=>7060.4,'mode'=>'CW','fpn'=>2041,'state'=>'KY','heard'=>1),
@@ -314,6 +315,38 @@ list($st,) = fphunt_spot_em($pdo,$other,array('callsign'=>'W4PIG',
     'freq_khz'=>7060,'mode'=>'CW','fpn'=>2041,'state'=>'KY','heard'=>1),
     $now+120,$cfg);
 ok($st==='rate_limited', 'same-station repeat guard');
+// Rate-exempt actor (AC9HP debugging default): both guards
+// skipped - Wayne re-spots the SAME station immediately.
+$cfgExempt = $cfg; $cfgExempt['rate_exempt']='AC9HP';
+$cfgExempt['port']=17438;
+list($proc,$log) = start_mock('ok',17438);
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'W4PIG',
+    'freq_khz'=>7060,'mode'=>'CW','fpn'=>2041,'state'=>'KY','heard'=>1),
+    $now+180,$cfgExempt);
+proc_close($proc);
+ok($st==='sent', 'rate-exempt AC9HP skips actor + same-station guards');
+// Non-exempt actor still held by same-station guard after that.
+list($st,) = fphunt_spot_em($pdo,$other,array('callsign'=>'W4PIG',
+    'freq_khz'=>7060,'mode'=>'CW','fpn'=>2041,'state'=>'KY','heard'=>1),
+    $now+240,$cfgExempt);
+ok($st==='rate_limited', 'non-exempt still held when exempt list set');
+// Exempt-list parsing + TLS context unit checks.
+ok(fphunt_cluster_rate_exempt('AC9HP','AC9HP'), 'exempt: AC9HP listed');
+ok(fphunt_cluster_rate_exempt('ac9hp','AC9HP, KB9BVN'),
+   'exempt: case-insensitive, multi-entry');
+ok(!fphunt_cluster_rate_exempt('KB9BVN','AC9HP'), 'exempt: Brian not listed');
+ok(!fphunt_cluster_rate_exempt('AC9HP',''), 'exempt: empty list, nobody');
+$tlsOpts = fphunt_cluster_tls_context_options('ssl://dxc.example.org', false);
+ok($tlsOpts['ssl']['SNI_enabled']===true
+   && $tlsOpts['ssl']['peer_name']==='dxc.example.org'
+   && $tlsOpts['ssl']['verify_peer']===false
+   && $tlsOpts['ssl']['allow_self_signed']===true,
+   'tls ctx: SNI + bare peer_name, verify off');
+$tlsOptsV = fphunt_cluster_tls_context_options('tls://dxc.example.org', true);
+ok($tlsOptsV['ssl']['verify_peer']===true
+   && $tlsOptsV['ssl']['verify_peer_name']===true
+   && $tlsOptsV['ssl']['allow_self_signed']===false,
+   'tls ctx: verify on when configured');
 // Test mode messaging via mock.
 $cfgTest = $cfg; $cfgTest['test_mode']=true; $cfgTest['port']=17432;
 list($proc,$log) = start_mock('ok',17432);

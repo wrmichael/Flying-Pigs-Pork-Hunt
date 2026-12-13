@@ -87,14 +87,20 @@ splash) — real estate belongs to the hunt list.
    the spotting page's design/config: telnet `DX` command,
    spotter **W8PIG** (club branding on every spot), ships
    **disabled + test mode**, one relay per member per 10 min
-   plus a same-station repeat guard, comment sanitised against
+   plus a same-station repeat guard (both skipped for callsigns in
+   `FPHUNT_CLUSTER_RATE_EXEMPT` — defaults to `AC9HP` as a debugging
+   aid while the relay is brought up; remove it / set `''` once the
+   relay is proven), comment sanitised against
    telnet injection, failures non-fatal with a clear message
    ("cluster relay is off — spot not sent"). Config constants
    mirror the spot page and auto-read `../spot/config.local.php`
    when present, so the two pages can't drift apart silently;
    `hunt/config.local.php` overrides (an `ssl://`/`tls://` host
    prefix for TLS-wrapped nodes, often port 443, is inherited
-   as-is). `test_ok`/`sent` require a verified cluster session
+   as-is and connects with SNI; certificate verification defaults
+   off via `FPHUNT_CLUSTER_TLS_VERIFY` — self-signed node certs are
+   common and spot data is public — and connect failures log the
+   real PHP/OpenSSL error, never a bare `(0)`). `test_ok`/`sent` require a verified cluster session
    (recognisable greeting/prompt back from the node); a silent
    or TLS-garbage endpoint logs `failed`, a node error logs
    `rejected` — never a false success. Relay attempts are logged

@@ -162,5 +162,18 @@ fphunt_cluster_def('FPHUNT_CLUSTER_CALL','FPSPOT_CLUSTER_CALL','W8PIG');
 fphunt_cluster_def('FPHUNT_CLUSTER_PASSWORD','FPSPOT_CLUSTER_PASSWORD','');
 fphunt_cluster_def('FPHUNT_CLUSTER_TEST_MODE','FPSPOT_CLUSTER_TEST_MODE',true);
 fphunt_cluster_def('FPHUNT_CLUSTER_MIN_INTERVAL_MIN','FPSPOT_CLUSTER_MIN_INTERVAL_MIN',10);
+// Callsigns exempt from BOTH relay guards (per-member rate
+// limit and same-station repeat guard), comma-separated.
+// DEBUGGING AID (2026-12-13): AC9HP exempt by default while
+// the relay is brought up - re-spotting the same station
+// repeatedly is the point of the test. Remove AC9HP / set
+// '' (spot config.local.php FPSPOT_CLUSTER_RATE_EXEMPT, or
+// FPHUNT_CLUSTER_RATE_EXEMPT here) once the relay is proven.
+// Relay guards only; page spot rules still apply.
+fphunt_cluster_def('FPHUNT_CLUSTER_RATE_EXEMPT','FPSPOT_CLUSTER_RATE_EXEMPT','AC9HP');
+// TLS cert verification for ssl:// / tls:// hosts. Default
+// false (self-signed node certs are common; spot data is
+// public, risk is node impersonation). See spot config.php.
+fphunt_cluster_def('FPHUNT_CLUSTER_TLS_VERIFY','FPSPOT_CLUSTER_TLS_VERIFY',false);
 fphunt_cluster_def('FPHUNT_CLUSTER_CONNECT_TIMEOUT','FPSPOT_CLUSTER_CONNECT_TIMEOUT',5);
 fphunt_cluster_def('FPHUNT_CLUSTER_READ_TIMEOUT','FPSPOT_CLUSTER_READ_TIMEOUT',3);

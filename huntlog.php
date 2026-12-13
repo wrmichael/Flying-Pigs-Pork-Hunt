@@ -376,10 +376,80 @@ function fphunt_cluster_cfg($override = null) {
         'password'=>(string)FPHUNT_CLUSTER_PASSWORD,
         'test_mode'=>(bool)FPHUNT_CLUSTER_TEST_MODE,
         'min_interval'=>(int)FPHUNT_CLUSTER_MIN_INTERVAL_MIN,
+        'rate_exempt'=>defined('FPHUNT_CLUSTER_RATE_EXEMPT')
+            ? (string)FPHUNT_CLUSTER_RATE_EXEMPT : 'AC9HP',
+        'tls_verify'=>defined('FPHUNT_CLUSTER_TLS_VERIFY')
+            ? (bool)FPHUNT_CLUSTER_TLS_VERIFY : false,
         'connect_timeout'=>(int)FPHUNT_CLUSTER_CONNECT_TIMEOUT,
         'read_timeout'=>(int)FPHUNT_CLUSTER_READ_TIMEOUT);
     if (is_array($override)) $cfg = array_merge($cfg, $override);
     return $cfg;
+}
+// Is this actor exempt from the relay guards? $list is the
+// comma-separated FPHUNT_CLUSTER_RATE_EXEMPT value (default
+// 'AC9HP' while debugging; '' once proven - see config.php).
+function fphunt_cluster_rate_exempt($callsign, $list) {
+    $call = fphunt_norm_call($callsign);
+    if ($call === '') return false;
+    foreach (explode(',', (string)$list) as $entry) {
+        if (fphunt_norm_call($entry) === $call) return true;
+    }
+    return false;
+}
+// TLS stream-context options for ssl:// / tls:// hosts:
+// SNI + peer_name = bare hostname, without which virtual-
+// hosted endpoints fail the handshake with an empty error
+// ("failed: (0)", seen live 2026-12-13).
+function fphunt_cluster_tls_context_options($host, $verify) {
+    $bare = preg_replace('#^(ssl|tls)://#i', '', trim((string)$host));
+    return array('ssl' => array(
+        'SNI_enabled' => true,
+        'peer_name' => $bare,
+        'verify_peer' => (bool)$verify,
+        'verify_peer_name' => (bool)$verify,
+        'allow_self_signed' => !(bool)$verify,
+    ));
+}
+// Open the cluster socket: plain hosts via fsockopen as
+// before; ssl:// / tls:// via stream_socket_client with an
+// SNI context. On failure returns false and sets $errDetail
+// to a non-empty reason (warning + openssl_error_string()),
+// never a bare "(0)".
+function fphunt_cluster_connect($host, $port, $timeout, $verify, &$errDetail) {
+    $errDetail = '';
+    $errno = 0; $errstr = '';
+    if (preg_match('#^(ssl|tls)://#i', (string)$host)) {
+        $ctx = stream_context_create(
+            fphunt_cluster_tls_context_options($host, $verify));
+        $warning = '';
+        set_error_handler(function ($no, $msg) use (&$warning) {
+            $warning = $msg; return true;
+        });
+        $sock = stream_socket_client(
+            trim((string)$host) . ':' . (int)$port,
+            $errno, $errstr, max(1, (int)$timeout),
+            STREAM_CLIENT_CONNECT, $ctx);
+        restore_error_handler();
+        if ($sock) return $sock;
+        $sslErr = '';
+        if (function_exists('openssl_error_string')) {
+            while (($e = openssl_error_string()) !== false)
+                $sslErr = $e;
+        }
+        $parts = array();
+        if (trim((string)$errstr) !== '') $parts[] = trim($errstr);
+        if ($warning !== '') $parts[] = $warning;
+        if ($sslErr !== '') $parts[] = 'OpenSSL: ' . $sslErr;
+        if (!$parts) $parts[] = 'TLS handshake failed (no detail from PHP/OpenSSL - check host, port and FPHUNT_CLUSTER_TLS_VERIFY)';
+        $errDetail = implode('; ', $parts) . ' (' . $errno . ')';
+        return false;
+    }
+    $sock = @fsockopen($host, $port, $errno, $errstr,
+        max(1, (int)$timeout));
+    if ($sock) return $sock;
+    $errDetail = (trim((string)$errstr) !== '' ? trim($errstr)
+        : 'connection failed (no detail from PHP)') . ' (' . $errno . ')';
+    return false;
 }
 function fphunt_spot_log(PDO $pdo, $user, $spot, $status, $detail, $command, $now) {
     try {
@@ -569,7 +639,11 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
     }
     // Rate limits: one relay per member per interval (spot page
     // rule), plus same-station repeat guard across members.
-    if (fphunt_table_exists($pdo, 'hunt_spots')) {
+    // Exempt actors (FPHUNT_CLUSTER_RATE_EXEMPT, default AC9HP
+    // while debugging) skip both relay guards.
+    if (!fphunt_cluster_rate_exempt($user['call'],
+            isset($cfg['rate_exempt']) ? $cfg['rate_exempt'] : '')
+        && fphunt_table_exists($pdo, 'hunt_spots')) {
         $s = $pdo->prepare("SELECT MAX(created_at) FROM hunt_spots
             WHERE actor_call=:ac AND status IN ('sent','test_ok')");
         $s->execute(array(':ac'=>$user['call']));
@@ -598,12 +672,14 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
                 . ' more minute' . ($wait===1?'':'s') . '.');
         }
     }
-    $errno = 0; $errstr = '';
-    $sock = @fsockopen($cfg['host'], $cfg['port'], $errno, $errstr,
-        max(1, $cfg['connect_timeout']));
+    $errDetail = '';
+    $sock = fphunt_cluster_connect($cfg['host'], $cfg['port'],
+        $cfg['connect_timeout'],
+        isset($cfg['tls_verify']) ? $cfg['tls_verify'] : false,
+        $errDetail);
     if (!$sock) {
         fphunt_spot_log($pdo,$user,$spot,'failed',
-            'Connect to '.$cfg['host'].':'.$cfg['port'].' failed: '.$errstr.' ('.$errno.')',
+            'Connect to '.$cfg['host'].':'.$cfg['port'].' failed: '.$errDetail,
             $command,$now);
         return array('failed', 'DX cluster relay failed to connect - spot not sent. '
             . 'An admin can check the relay log.');
