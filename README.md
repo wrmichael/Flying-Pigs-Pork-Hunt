@@ -92,7 +92,11 @@ splash) — real estate belongs to the hunt list.
    aid while the relay is brought up; remove it / set `''` once the
    relay is proven), comment sanitised against
    telnet injection, failures non-fatal with a clear message
-   ("cluster relay is off — spot not sent"). Config constants
+   ("cluster relay is off — spot not sent"). Relay settings are
+   edited once on the spotting page admin (host, port, spotter
+   mode fixed/member, test connection) and stored in the shared
+   `spot_cluster_settings` table, which hunt inherits; hunt
+   admin shows them read-only. Config constants
    mirror the spot page and auto-read `../spot/config.local.php`
    when present, so the two pages can't drift apart silently;
    `hunt/config.local.php` overrides (an `ssl://`/`tls://` host
@@ -151,7 +155,7 @@ chat use lazily creates the hunt chat tables above. Shares
 | Hunt list | spot page `spots` + `external_spots` | note says install `/spot/`; whichever table exists still shows |
 | Badges/progress | awards `qsos` (+ `qrz_cache` for DX country) | public list, "no awards log yet" |
 | Hunt logging | awards `qsos` (write) | read-only message, no log buttons work |
-| Spot 'em relay | spot page cluster config (node, W8PIG) | ships disabled/test; button explains state |
+| Spot 'em relay | spot page admin relay settings (shared DB table; config = defaults) | ships disabled/test; button explains state |
 | Hunt chat | own `hunt_*` tables (lazy-created) | dock hidden/unavailable note; kill switch in admin |
 | Login | awards `users` / Javelina `chat_users` + `members` roster | login error, public view still works |
 

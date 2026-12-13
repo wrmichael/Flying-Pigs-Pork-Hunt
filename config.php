@@ -159,6 +159,12 @@ fphunt_cluster_def('FPHUNT_CLUSTER_ENABLED','FPSPOT_CLUSTER_ENABLED',false);
 fphunt_cluster_def('FPHUNT_CLUSTER_HOST','FPSPOT_CLUSTER_HOST','');
 fphunt_cluster_def('FPHUNT_CLUSTER_PORT','FPSPOT_CLUSTER_PORT',7300);
 fphunt_cluster_def('FPHUNT_CLUSTER_CALL','FPSPOT_CLUSTER_CALL','W8PIG');
+// Spotter mode 'fixed' (club call) vs 'member' (the hunter
+// spotting logs in under their own call). Admins normally set
+// this live on the spot page admin (spot_cluster_settings in
+// the shared DB, read by huntlog.php); these constants are the
+// fallback/defaults.
+fphunt_cluster_def('FPHUNT_CLUSTER_SPOTTER_MODE','FPSPOT_CLUSTER_SPOTTER_MODE','fixed');
 fphunt_cluster_def('FPHUNT_CLUSTER_PASSWORD','FPSPOT_CLUSTER_PASSWORD','');
 fphunt_cluster_def('FPHUNT_CLUSTER_TEST_MODE','FPSPOT_CLUSTER_TEST_MODE',true);
 fphunt_cluster_def('FPHUNT_CLUSTER_MIN_INTERVAL_MIN','FPSPOT_CLUSTER_MIN_INTERVAL_MIN',10);

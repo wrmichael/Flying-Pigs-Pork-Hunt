@@ -14,11 +14,14 @@
 // from the spot rides in the comment when present.
 //
 // Spotting reuses the spotting page's relay design/config
-// (telnet DX command, spotter W8PIG, disabled + test mode by
+// (telnet DX command, spotter W8PIG in fixed mode or the
+// hunter's own call in member mode, disabled + test mode by
 // default, per-member 10-min rate limit, comment sanitised
-// against telnet injection). Config constants are mirrored in
-// config.php and auto-read from ../spot/config.local.php when
-// present. Spotting another station is normal cluster
+// against telnet injection). Effective settings come from the
+// spot page admin (spot_cluster_settings table in the shared
+// DB) when present, else config constants mirrored in
+// config.php / auto-read from ../spot/config.local.php.
+// Spotting another station is normal cluster
 // etiquette; the form still asks the member to affirm they
 // actually heard/worked the station.
 //
@@ -368,11 +371,21 @@ function fphunt_spot_command($spot) {
         . ' ' . fphunt_norm_call($spot['callsign'])
         . ' ' . fphunt_spot_comment($spot);
 }
-function fphunt_cluster_cfg($override = null) {
+// Effective relay settings, same precedence as the spot page:
+// config constants are defaults, admin-saved rows in
+// spot_cluster_settings (shared DB, edited on spot/admin.php)
+// override them, and an explicit $override (tests) wins last.
+// Hunt has no standalone DB of its own, so there is no second
+// editor here - hunt/admin.php shows these read-only.
+function fphunt_cluster_cfg($override = null, $pdo = null) {
     $cfg = array('enabled'=>(bool)FPHUNT_CLUSTER_ENABLED,
         'host'=>trim((string)FPHUNT_CLUSTER_HOST),
         'port'=>(int)FPHUNT_CLUSTER_PORT,
         'call'=>fphunt_norm_call(FPHUNT_CLUSTER_CALL),
+        'fixed_call'=>fphunt_norm_call(FPHUNT_CLUSTER_CALL),
+        'spotter_mode'=>defined('FPHUNT_CLUSTER_SPOTTER_MODE')
+            && FPHUNT_CLUSTER_SPOTTER_MODE === 'member'
+            ? 'member' : 'fixed',
         'password'=>(string)FPHUNT_CLUSTER_PASSWORD,
         'test_mode'=>(bool)FPHUNT_CLUSTER_TEST_MODE,
         'min_interval'=>(int)FPHUNT_CLUSTER_MIN_INTERVAL_MIN,
@@ -381,9 +394,55 @@ function fphunt_cluster_cfg($override = null) {
         'tls_verify'=>defined('FPHUNT_CLUSTER_TLS_VERIFY')
             ? (bool)FPHUNT_CLUSTER_TLS_VERIFY : false,
         'connect_timeout'=>(int)FPHUNT_CLUSTER_CONNECT_TIMEOUT,
-        'read_timeout'=>(int)FPHUNT_CLUSTER_READ_TIMEOUT);
+        'read_timeout'=>(int)FPHUNT_CLUSTER_READ_TIMEOUT,
+        'source'=>'config');
+    if ($pdo && fphunt_table_exists($pdo, 'spot_cluster_settings')) {
+        try {
+            $keys = array('enabled','test_mode','host','port',
+                'spotter_mode','fixed_call','password',
+                'min_interval','rate_exempt','tls_verify');
+            $overrode = false;
+            foreach ($pdo->query("SELECT key,value FROM spot_cluster_settings")
+                     as $r) {
+                if (in_array($r['key'], $keys, true)) {
+                    $cfg[$r['key']] = $r['value'];
+                    $overrode = true;
+                }
+            }
+            if ($overrode) $cfg['source'] = 'spot admin (DB)';
+        } catch (Exception $e) { /* config defaults stand */ }
+    }
     if (is_array($override)) $cfg = array_merge($cfg, $override);
+    // Normalise types/ranges whatever the source was.
+    foreach (array('enabled','test_mode','tls_verify') as $k)
+        $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
+    $cfg['host'] = trim((string)$cfg['host']);
+    $cfg['port'] = (int)$cfg['port'];
+    if ($cfg['port'] < 1 || $cfg['port'] > 65535) $cfg['port'] = 7300;
+    $cfg['spotter_mode'] = $cfg['spotter_mode'] === 'member'
+        ? 'member' : 'fixed';
+    if (isset($override['call']) && !isset($override['fixed_call']))
+        $cfg['fixed_call'] = $override['call'];
+    $cfg['fixed_call'] = fphunt_norm_call($cfg['fixed_call']);
+    if (!fphunt_valid_callsign($cfg['fixed_call']))
+        $cfg['fixed_call'] = 'W8PIG';
+    $cfg['call'] = $cfg['fixed_call']; // back-compat alias
+    $cfg['password'] = (string)$cfg['password'];
+    $cfg['min_interval'] = max(0, min(1440, (int)$cfg['min_interval']));
+    $clean = array();
+    foreach (explode(',', (string)$cfg['rate_exempt']) as $entry) {
+        $c = fphunt_norm_call($entry);
+        if ($c !== '' && fphunt_valid_callsign($c)
+            && !in_array($c, $clean, true)) $clean[] = $c;
+    }
+    $cfg['rate_exempt'] = implode(',', $clean);
     return $cfg;
+}
+// Who logs in to the node for this hunter under these settings?
+function fphunt_cluster_login_call($cfg, $actorCall) {
+    return $cfg['spotter_mode'] === 'member'
+        ? fphunt_norm_call($actorCall)
+        : fphunt_norm_call($cfg['fixed_call']);
 }
 // Is this actor exempt from the relay guards? $list is the
 // comma-separated FPHUNT_CLUSTER_RATE_EXEMPT value (default
@@ -629,12 +688,13 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
             . $call . ' - cluster spots must be real reports.');
     $spot['callsign'] = $call; $spot['freq_khz'] = $freq;
     $command = fphunt_spot_command($spot);
-    $cfg = fphunt_cluster_cfg($cfgOverride);
+    $cfg = fphunt_cluster_cfg($cfgOverride, $pdo);
+    $loginCall = fphunt_cluster_login_call($cfg, $user['call']);
     if (!$cfg['enabled'] || $cfg['host'] === '') {
         fphunt_spot_log($pdo,$user,$spot,'disabled',
             'Cluster relay not enabled/configured.',$command,$now);
         return array('disabled', 'Cluster relay is off - spot not sent. '
-            . '(An admin enables it in the spot page config; '
+            . '(An admin enables it in the spot page relay settings; '
             . $call . ' is still on the ' . fphunt_brand_word('noun') . ' list here.)');
     }
     // Rate limits: one relay per member per interval (spot page
@@ -694,7 +754,7 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
         $greeting = fphunt_cluster_read_session($sock,microtime(true)+$readSecs,fphunt_cluster_greeting_stop());
         if (!fphunt_cluster_session_evidence($greeting))
             $greeting .= fphunt_cluster_read_session($sock,microtime(true)+1,fphunt_cluster_greeting_stop());
-        fwrite($sock, $cfg['call'] . "\r\n");
+        fwrite($sock, $loginCall . "\r\n");
         $after = fphunt_cluster_read_session($sock,microtime(true)+$readSecs,fphunt_cluster_after_login_stop());
         if ($cfg['password'] !== '' && stripos($after,'password') !== false) {
             fwrite($sock, $cfg['password'] . "\r\n");
@@ -710,20 +770,20 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
                 . 'cluster session at '.$cfg['host'].':'.$cfg['port']
                 . ' - spot not sent. An admin can check the relay log.');
         }
-        if (preg_match('/\b(not registered|login failed|access denied|invalid callsign|unknown callsign)\b/i',$after)) {
+        if (preg_match('/\b(not registered|login failed|access denied|invalid callsign|unknown callsign|callsign is invalid|invalid.*callsign)\b/i',$after)) {
             @fwrite($sock, "bye\r\n"); fclose($sock);
             fphunt_spot_log($pdo,$user,$spot,'rejected',
-                'Node refused login '.$cfg['call'].' at '
+                'Node refused login '.$loginCall.' at '
                 .$cfg['host'].':'.$cfg['port'].': '
                 .fphunt_cluster_quote($after),$command,$now);
             return array('rejected', 'DX cluster node refused the '
-                . $cfg['call'] . ' login - spot not sent. '
+                . $loginCall . ' login - spot not sent. '
                 . 'An admin can check the relay log.');
         }
         if ($cfg['test_mode']) {
             @fwrite($sock, "bye\r\n"); fclose($sock);
             fphunt_spot_log($pdo,$user,$spot,'test_ok',
-                'Test mode: verified cluster session, logged in as '.$cfg['call'].' at '
+                'Test mode: verified cluster session, logged in as '.$loginCall.' at '
                 .$cfg['host'].':'.$cfg['port'].'; no spot sent.',$command,$now);
             return array('test_ok', 'Cluster relay is in test mode - cluster '
                 . 'session verified, but no spot was sent to the cluster yet.');
@@ -734,18 +794,18 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
         if (fphunt_cluster_echo_error($echo)) {
             fphunt_spot_log($pdo,$user,$spot,'rejected',
                 'Node rejected the spot via '.$cfg['host'].':'.$cfg['port']
-                .' as '.$cfg['call'].': '.fphunt_cluster_quote($echo,160),
+                .' as '.$loginCall.': '.fphunt_cluster_quote($echo,160),
                 $command,$now);
             return array('rejected', 'DX cluster node rejected the spot - '
                 . 'not sent. An admin can check the relay log.');
         }
-        $detail = 'Sent via '.$cfg['host'].':'.$cfg['port'].' as '.$cfg['call']
+        $detail = 'Sent via '.$cfg['host'].':'.$cfg['port'].' as '.$loginCall
             .' (verified cluster session'
             .(fphunt_cluster_echo_is_spot($echo,$call,$freq)
                 ? ', spot echo received).' : ', no echo received).');
         fphunt_spot_log($pdo,$user,$spot,'sent',$detail,$command,$now);
         return array('sent', 'Spotted ' . $call . ' to the DX cluster as '
-            . $cfg['call'] . ' - other piggies can ' . fphunt_brand_word('verb') . ' them now. '
+            . $loginCall . ' - other piggies can ' . fphunt_brand_word('verb') . ' them now. '
             . 'It should appear on DXWatch shortly.');
     } catch (Exception $e) {
         @fclose($sock);

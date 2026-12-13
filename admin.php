@@ -92,6 +92,32 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
   </form>
 </section>
 
+
+<section class="panel">
+  <h2>📡 DX cluster relay (&ldquo;Spot &rsquo;em&rdquo;)</h2>
+  <?php $relay = fphunt_cluster_cfg(null, $pdo); ?>
+  <p>Relay is <strong><?php echo $relay['enabled'] ? 'enabled' : 'disabled'; ?></strong>
+  <?php if ($relay['host'] !== ''): ?>
+    &middot; <?php echo fphunt_h($relay['host']); ?>:<?php echo (int)$relay['port']; ?>
+    &middot; spotter: <?php echo $relay['spotter_mode'] === 'member'
+        ? 'each member under their own call'
+        : 'fixed ' . fphunt_h($relay['fixed_call']); ?>
+    <?php echo $relay['test_mode'] ? '&middot; TEST MODE (login only, no spots sent)' : ''; ?>
+  <?php endif; ?>
+  &middot; rate limit <?php echo (int)$relay['min_interval']; ?> min
+  <?php if ($relay['rate_exempt'] !== ''): ?>
+    (exempt: <?php echo fphunt_h($relay['rate_exempt']); ?>)
+  <?php endif; ?>
+  &middot; password <?php echo $relay['password'] !== '' ? 'set' : 'not set'; ?>
+  &middot; source: <?php echo fphunt_h($relay['source']); ?></p>
+  <p class="fineprint">Read-only here on purpose: relay settings are
+  edited once, on the
+  <a href="<?php echo fphunt_h(rtrim(FPHUNT_SPOT_URL, '/') . '/admin.php'); ?>">spotting page admin</a>
+  (host, port, spotter mode, test connection), stored in the shared
+  database, and inherited by <?php echo fphunt_brand_word('name'); ?>
+  automatically - so the two pages can never drift apart.</p>
+</section>
+
 <section class="panel">
   <h2>Rooms right now</h2>
   <?php if (!$rooms): ?><p class="empty">No rooms yet.</p>

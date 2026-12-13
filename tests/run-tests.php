@@ -412,6 +412,47 @@ list($hunt3,) = fphunt_hunt_list($pdo,$user,fphunt_worked_sets($pdo,$user,2026),
 $ky3=null; foreach($hunt3 as $r) if($r['call']==='W4PIG') $ky3=$r;
 ok($ky3 && $ky3['spotted_at'] !== null, 'spotted-by-you badge state');
 
+
+// --- Relay settings inheritance from spot admin (shared DB) ---
+$cfgDb0 = fphunt_cluster_cfg(null, $pdo);
+ok($cfgDb0['source'] === 'config' && $cfgDb0['spotter_mode'] === 'fixed',
+   'no DB settings: config defaults, fixed mode');
+$pdo->exec("CREATE TABLE IF NOT EXISTS spot_cluster_settings (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT NOT NULL DEFAULT '')");
+$stmtSet = $pdo->prepare("INSERT INTO spot_cluster_settings (key,value)
+    VALUES (:k,:v) ON CONFLICT(key) DO UPDATE SET value=:v");
+foreach (array('enabled'=>'1','test_mode'=>'0','host'=>'127.0.0.1',
+    'port'=>'17439','spotter_mode'=>'member','fixed_call'=>'W8PIG',
+    'password'=>'','min_interval'=>'10','rate_exempt'=>'AC9HP',
+    'tls_verify'=>'0') as $k=>$v)
+    $stmtSet->execute(array(':k'=>$k, ':v'=>$v));
+$cfgDb = fphunt_cluster_cfg(null, $pdo);
+ok($cfgDb['source'] === 'spot admin (DB)' && $cfgDb['enabled']
+   && $cfgDb['port'] === 17439 && $cfgDb['spotter_mode'] === 'member',
+   'DB settings override hunt config constants');
+ok(fphunt_cluster_login_call($cfgDb, 'AC9HP') === 'AC9HP',
+   'member mode login is the hunter');
+ok(fphunt_cluster_login_call(
+       fphunt_cluster_cfg(array('spotter_mode'=>'fixed'), $pdo), 'AC9HP')
+   === 'W8PIG', 'fixed mode login is club call; override beats DB');
+// Spot 'em with NO override uses inherited member settings.
+list($proc,$log) = start_mock('ok',17439);
+list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+8000);
+proc_close($proc);
+$logText = file_exists($log) ? file_get_contents($log) : '';
+ok($st==='sent' && strpos($logText,'GOT: AC9HP')!==false,
+   'inherited member mode: hunter login sent spot');
+ok(strpos((string)$pdo->query("SELECT detail FROM hunt_spots ORDER BY id DESC LIMIT 1")
+    ->fetchColumn(), 'as AC9HP') !== false,
+   'hunt log detail records actual login call');
+$pdo->exec("DELETE FROM spot_cluster_settings");
+ok(fphunt_cluster_cfg(null, $pdo)['source'] === 'config',
+   'settings reset: back to config defaults');
+
 // ============ PSK Reporter rows + mode filters ============
 ok(fphunt_mode_class('CW') === 'CW' && fphunt_mode_class('LSB') === 'SSB'
    && fphunt_mode_class('FT8') === 'DIGI' && fphunt_mode_class('FT4') === 'DIGI'
