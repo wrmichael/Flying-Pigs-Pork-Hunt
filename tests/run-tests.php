@@ -452,6 +452,60 @@ ok(strpos((string)$pdo->query("SELECT detail FROM hunt_spots ORDER BY id DESC LI
 $pdo->exec("DELETE FROM spot_cluster_settings");
 ok(fphunt_cluster_cfg(null, $pdo)['source'] === 'config',
    'settings reset: back to config defaults');
+// --- DX Summit transport via cfg override: mock HTTP only ---
+$dxCalls = array();
+$cfgDx = array_merge($cfg, array('transport'=>'dxsummit',
+    'spotter_mode'=>'member','host'=>'','rate_exempt'=>'AC9HP',
+    'http'=>function ($m,$u,$b,$h,$t) use (&$dxCalls) {
+        $dxCalls[] = array($m,$b);
+        return array(200, '{"status":"ok"}', '');
+    }));
+list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9000,$cfgDx);
+$dxBody = json_decode($dxCalls[0][1], true);
+ok($st==='sent' && strpos($msg,'via DX Summit as AC9HP')!==false,
+   'dxsummit spot em sent as hunter');
+ok($dxCalls[0][0]==='POST' && $dxBody['de_call']==='AC9HP'
+   && $dxBody['dx_call']==='K3TEA' && $dxBody['frequency']==='10116.0'
+   && strpos($dxBody['info'],'FP 5173')===0,
+   'dxsummit payload shape');
+$cfgDxRej = $cfgDx;
+$cfgDxRej['http'] = function ($m,$u,$b,$h,$t) {
+    return array(200, '{"status":"Bad callsign"}', ''); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9100,$cfgDxRej);
+ok($st==='rejected', 'dxsummit error status = rejected');
+$cfgDx500 = $cfgDx;
+$cfgDx500['http'] = function ($m,$u,$b,$h,$t) {
+    return array(500, 'oops', ''); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9200,$cfgDx500);
+ok($st==='failed', 'dxsummit HTTP 500 = failed');
+$cfgDxDown = $cfgDx;
+$cfgDxDown['http'] = function ($m,$u,$b,$h,$t) {
+    return array(0, '', 'Connection timed out'); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9300,$cfgDxDown);
+ok($st==='failed', 'dxsummit timeout = failed');
+$dxCalls = array();
+$cfgDxTest = $cfgDx; $cfgDxTest['test_mode'] = true;
+$cfgDxTest['http'] = function ($m,$u,$b,$h,$t) use (&$dxCalls) {
+    $dxCalls[] = $m; return array(200, '[]', ''); };
+list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9400,$cfgDxTest);
+ok($st==='test_ok' && $dxCalls===array('GET'),
+   'dxsummit test mode: GET only, no post');
+// Transport inherited from spot admin DB rows.
+$stmtSet->execute(array(':k'=>'transport', ':v'=>'dxsummit'));
+ok(fphunt_cluster_cfg(null, $pdo)['transport'] === 'dxsummit',
+   'transport inherited from spot admin settings');
+$pdo->exec("DELETE FROM spot_cluster_settings");
+
 
 // ============ PSK Reporter rows + mode filters ============
 ok(fphunt_mode_class('CW') === 'CW' && fphunt_mode_class('LSB') === 'SSB'

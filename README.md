@@ -84,8 +84,11 @@ splash) — real estate belongs to the hunt list.
    station is normal cluster etiquette (unlike self-spotting);
    the form still asks you to affirm you actually heard/worked
    them, since cluster spots must be real reports. Relay reuses
-   the spotting page's design/config: telnet `DX` command,
-   spotter **W8PIG** (club branding on every spot), ships
+   the spotting page's design/config: telnet `DX` command or
+   DX Summit web spot over HTTPS (transport chosen on the spot
+   page admin; for hosting that blocks telnet ports — web spots
+   propagate with a `-@` spotter suffix), spotter per spotter
+   mode (fixed **W8PIG** or the hunter's own call), ships
    **disabled + test mode**, one relay per member per 10 min
    plus a same-station repeat guard (both skipped for callsigns in
    `FPHUNT_CLUSTER_RATE_EXEMPT` — defaults to `AC9HP` as a debugging
@@ -93,8 +96,9 @@ splash) — real estate belongs to the hunt list.
    relay is proven), comment sanitised against
    telnet injection, failures non-fatal with a clear message
    ("cluster relay is off — spot not sent"). Relay settings are
-   edited once on the spotting page admin (host, port, spotter
-   mode fixed/member, test connection) and stored in the shared
+   edited once on the spotting page admin (transport
+   telnet/dxsummit, host, port, spotter mode fixed/member, test
+   connection) and stored in the shared
    `spot_cluster_settings` table, which hunt inherits; hunt
    admin shows them read-only. Config constants
    mirror the spot page and auto-read `../spot/config.local.php`
@@ -104,7 +108,13 @@ splash) — real estate belongs to the hunt list.
    as-is and connects with SNI; certificate verification defaults
    off via `FPHUNT_CLUSTER_TLS_VERIFY` — self-signed node certs are
    common and spot data is public — and connect failures log the
-   real PHP/OpenSSL error, never a bare `(0)`). `test_ok`/`sent` require a verified cluster session
+   real PHP/OpenSSL error, never a bare `(0)`). On the DX Summit
+   transport, test mode validates the payload and probes the
+   endpoint with a GET only (no spot submitted); a real spot
+   POSTs JSON and `sent` requires DX Summit's `{"status":"ok"}`.
+   The endpoint is undocumented (verified from dxsummit.fi's own
+   JS 2026-12-13) — see the spotting page README for setup and
+   the courtesy-note recommendation. `test_ok`/`sent` require a verified cluster session
    (recognisable greeting/prompt back from the node); a silent
    or TLS-garbage endpoint logs `failed`, a node error logs
    `rejected` — never a false success. Relay attempts are logged

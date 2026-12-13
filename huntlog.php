@@ -355,16 +355,16 @@ function fphunt_sanitise_comment($s, $max = 80) {
     return $s;
 }
 // Default cluster comment, e.g. "FP 2041 QRP CW KY" (~30 chars).
-function fphunt_spot_comment($spot) {
+function fphunt_spot_comment($spot, $max = 30) {
     if (isset($spot['comment']) && trim((string)$spot['comment']) !== '')
-        return substr(fphunt_sanitise_comment($spot['comment'], 60), 0, 30);
+        return substr(fphunt_sanitise_comment($spot['comment'], 60), 0, $max);
     $parts = array();
     if (!empty($spot['fpn']) && (int)$spot['fpn'] > 0) $parts[] = 'FP ' . (int)$spot['fpn'];
     $parts[] = 'QRP';
     if (!empty($spot['mode'])) $parts[] = strtoupper(trim((string)$spot['mode']));
     if (!empty($spot['state'])) $parts[] = strtoupper(trim((string)$spot['state']));
     elseif (!empty($spot['country'])) $parts[] = trim((string)$spot['country']);
-    return substr(fphunt_sanitise_comment(implode(' ', $parts), 60), 0, 30);
+    return substr(fphunt_sanitise_comment(implode(' ', $parts), 60), 0, $max);
 }
 function fphunt_spot_command($spot) {
     return 'DX ' . number_format((float)$spot['freq_khz'], 1, '.', '')
@@ -379,6 +379,9 @@ function fphunt_spot_command($spot) {
 // editor here - hunt/admin.php shows these read-only.
 function fphunt_cluster_cfg($override = null, $pdo = null) {
     $cfg = array('enabled'=>(bool)FPHUNT_CLUSTER_ENABLED,
+        'transport'=>defined('FPHUNT_CLUSTER_TRANSPORT')
+            && FPHUNT_CLUSTER_TRANSPORT === 'dxsummit'
+            ? 'dxsummit' : 'telnet',
         'host'=>trim((string)FPHUNT_CLUSTER_HOST),
         'port'=>(int)FPHUNT_CLUSTER_PORT,
         'call'=>fphunt_norm_call(FPHUNT_CLUSTER_CALL),
@@ -398,7 +401,7 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
         'source'=>'config');
     if ($pdo && fphunt_table_exists($pdo, 'spot_cluster_settings')) {
         try {
-            $keys = array('enabled','test_mode','host','port',
+            $keys = array('enabled','test_mode','transport','host','port',
                 'spotter_mode','fixed_call','password',
                 'min_interval','rate_exempt','tls_verify');
             $overrode = false;
@@ -416,6 +419,8 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
     // Normalise types/ranges whatever the source was.
     foreach (array('enabled','test_mode','tls_verify') as $k)
         $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
+    $cfg['transport'] = isset($cfg['transport'])
+        && $cfg['transport'] === 'dxsummit' ? 'dxsummit' : 'telnet';
     $cfg['host'] = trim((string)$cfg['host']);
     $cfg['port'] = (int)$cfg['port'];
     if ($cfg['port'] < 1 || $cfg['port'] > 65535) $cfg['port'] = 7300;
@@ -662,6 +667,112 @@ function fphunt_cluster_no_session_detail($host, $port, $received) {
         . ' (no cluster greeting): ' . fphunt_cluster_quote($received)
         . ' - ' . $tlsHint . '; spot not sent.';
 }
+
+// --- DX Summit web-spot transport (mirrors spot page) --------
+// POST JSON {de_call, dx_call, frequency (kHz string), info}
+// to https://www.dxsummit.fi/api/v1/spots (verified from
+// dxsummit.fi's own JS 2026-12-13); success = {"status":"ok"},
+// other status = error message. Web spots propagate to the
+// cluster network with a '-@' spotter suffix. Undocumented
+// endpoint: rate limits still apply, UA identifies us, any
+// surprise response logs failed/rejected, never sent.
+// $cfg['http'] may inject a test callable:
+// ($method,$url,$body,$headers,$timeout) -> [code, body, error].
+function fphunt_dxsummit_url() {
+    return defined('FPHUNT_DXSUMMIT_URL') && FPHUNT_DXSUMMIT_URL !== ''
+        ? (string)FPHUNT_DXSUMMIT_URL
+        : 'https://www.dxsummit.fi/api/v1/spots';
+}
+function fphunt_dxsummit_payload($spot, $deCall) {
+    return array(
+        'de_call' => fphunt_norm_call($deCall),
+        'dx_call' => fphunt_norm_call($spot['callsign']),
+        'frequency' => number_format((float)$spot['freq_khz'], 1, '.', ''),
+        'info' => fphunt_spot_comment($spot, 60),
+    );
+}
+function fphunt_dxsummit_http($method, $url, $body, $headers, $timeout) {
+    $ctx = stream_context_create(array(
+        'http' => array('method' => $method,
+            'header' => implode("\r\n", $headers),
+            'content' => $body === null ? '' : $body,
+            'timeout' => max(1, (int)$timeout),
+            'ignore_errors' => true),
+        'ssl' => array('verify_peer' => true, 'verify_peer_name' => true),
+    ));
+    $warning = '';
+    set_error_handler(function ($no, $msg) use (&$warning) {
+        $warning = $msg; return true;
+    });
+    $resp = file_get_contents($url, false, $ctx);
+    restore_error_handler();
+    $code = 0;
+    if (isset($http_response_header[0])
+        && preg_match('#^HTTP/\S+ (\d{3})#', $http_response_header[0], $m))
+        $code = (int)$m[1];
+    if ($resp === false)
+        return array($code, '', $warning !== '' ? $warning
+            : 'HTTPS request failed (no detail from PHP)');
+    return array($code, $resp, '');
+}
+function fphunt_dxsummit_headers() {
+    return array('Content-Type: application/json',
+        'Accept: application/json',
+        'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club spotting page; https://fpqrp.org/spot/)');
+}
+// Returns [status, detail]: sent|rejected|failed.
+function fphunt_dxsummit_submit($cfg, $spot, $deCall) {
+    $http = isset($cfg['http']) && is_callable($cfg['http'])
+        ? $cfg['http'] : 'fphunt_dxsummit_http';
+    $payload = fphunt_dxsummit_payload($spot, $deCall);
+    list($code, $resp, $err) = call_user_func($http, 'POST',
+        fphunt_dxsummit_url(), json_encode($payload),
+        fphunt_dxsummit_headers(), 8);
+    if ($err !== '' || $code === 0)
+        return array('failed', 'DX Summit HTTPS POST failed: '
+            . fphunt_sanitise_comment($err !== '' ? $err
+                : 'no HTTP response', 180) . '; spot not sent.');
+    $data = json_decode((string)$resp, true);
+    $status = is_array($data) && isset($data['status'])
+        ? (string)$data['status'] : '';
+    if ($code >= 200 && $code < 300 && $status === 'ok')
+        return array('sent', 'Sent via DX Summit (dxsummit.fi) as '
+            . $payload['de_call']
+            . ' (web spot; propagates to the cluster network).');
+    if ($status !== '' && $status !== 'ok')
+        return array('rejected', 'DX Summit rejected the spot as '
+            . $payload['de_call'] . ': '
+            . fphunt_cluster_quote($status, 160));
+    return array('failed', 'DX Summit answered HTTP ' . $code
+        . ' with no recognisable status: '
+        . fphunt_cluster_quote($resp, 160) . '; spot not sent.');
+}
+// Test mode: validate payload + GET reachability only, NO post.
+// Returns [status, detail]: test_ok|failed.
+function fphunt_dxsummit_test($cfg, $spot, $deCall) {
+    $http = isset($cfg['http']) && is_callable($cfg['http'])
+        ? $cfg['http'] : 'fphunt_dxsummit_http';
+    $payload = fphunt_dxsummit_payload($spot, $deCall);
+    if (!fphunt_valid_callsign($payload['de_call'])
+        || !fphunt_valid_callsign($payload['dx_call'])
+        || (float)$payload['frequency'] <= 0)
+        return array('failed', 'DX Summit payload would be invalid ('
+            . 'de_call ' . $payload['de_call'] . ', dx_call '
+            . $payload['dx_call'] . ', frequency '
+            . $payload['frequency'] . '); no spot submitted.');
+    list($code, $resp, $err) = call_user_func($http, 'GET',
+        fphunt_dxsummit_url(), null, fphunt_dxsummit_headers(), 8);
+    if ($err !== '' || $code === 0)
+        return array('failed', 'DX Summit endpoint unreachable: '
+            . fphunt_sanitise_comment($err !== '' ? $err
+                : 'no HTTP response', 180) . '; no spot submitted.');
+    if ($code >= 200 && $code < 500)
+        return array('test_ok', 'DX Summit endpoint reachable (HTTP '
+            . $code . '), payload valid as ' . $payload['de_call']
+            . '; no spot submitted (test).');
+    return array('failed', 'DX Summit endpoint answered HTTP ' . $code
+        . '; no spot submitted.');
+}
 // Spot another station. $spot: callsign, freq_khz, mode, fpn,
 // state, country, comment, heard (etiquette affirmation).
 // Returns [status, message]: sent|test_ok|disabled|
@@ -690,7 +801,8 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
     $command = fphunt_spot_command($spot);
     $cfg = fphunt_cluster_cfg($cfgOverride, $pdo);
     $loginCall = fphunt_cluster_login_call($cfg, $user['call']);
-    if (!$cfg['enabled'] || $cfg['host'] === '') {
+    if (!$cfg['enabled']
+        || ($cfg['transport'] !== 'dxsummit' && $cfg['host'] === '')) {
         fphunt_spot_log($pdo,$user,$spot,'disabled',
             'Cluster relay not enabled/configured.',$command,$now);
         return array('disabled', 'Cluster relay is off - spot not sent. '
@@ -731,6 +843,30 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
                 . 'cluster a few minutes ago - held for about ' . $wait
                 . ' more minute' . ($wait===1?'':'s') . '.');
         }
+    }
+    if ($cfg['transport'] === 'dxsummit') {
+        if ($cfg['test_mode']) {
+            list($st, $detail) = fphunt_dxsummit_test($cfg, $spot, $loginCall);
+            fphunt_spot_log($pdo,$user,$spot,$st,
+                'Test mode: ' . $detail, $command, $now);
+            return array($st, $st === 'test_ok'
+                ? 'Cluster relay is in test mode - DX Summit reachable, '
+                    . 'payload valid, but no spot was sent yet.'
+                : 'DX Summit relay test failed - spot not sent. '
+                    . 'An admin can check the relay log.');
+        }
+        list($st, $detail) = fphunt_dxsummit_submit($cfg, $spot, $loginCall);
+        fphunt_spot_log($pdo,$user,$spot,$st,$detail,$command,$now);
+        if ($st === 'sent')
+            return array('sent', 'Spotted ' . $call . ' via DX Summit as '
+                . $loginCall . ' - other piggies can '
+                . fphunt_brand_word('verb') . ' them now. '
+                . 'It should appear on DXWatch shortly.');
+        if ($st === 'rejected')
+            return array('rejected', 'DX Summit rejected the spot - '
+                . 'not sent. An admin can check the relay log.');
+        return array('failed', 'DX Summit relay failed - spot not sent. '
+            . 'An admin can check the relay log.');
     }
     $errDetail = '';
     $sock = fphunt_cluster_connect($cfg['host'], $cfg['port'],

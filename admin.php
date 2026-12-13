@@ -97,7 +97,13 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
   <h2>📡 DX cluster relay (&ldquo;Spot &rsquo;em&rdquo;)</h2>
   <?php $relay = fphunt_cluster_cfg(null, $pdo); ?>
   <p>Relay is <strong><?php echo $relay['enabled'] ? 'enabled' : 'disabled'; ?></strong>
-  <?php if ($relay['host'] !== ''): ?>
+  <?php if ($relay['transport'] === 'dxsummit'): ?>
+    &middot; via DX Summit web spot (HTTPS)
+    &middot; spotter: <?php echo $relay['spotter_mode'] === 'member'
+        ? 'each member under their own call'
+        : 'fixed ' . fphunt_h($relay['fixed_call']); ?>
+    <?php echo $relay['test_mode'] ? '&middot; TEST MODE (no spots sent)' : ''; ?>
+  <?php elseif ($relay['host'] !== ''): ?>
     &middot; <?php echo fphunt_h($relay['host']); ?>:<?php echo (int)$relay['port']; ?>
     &middot; spotter: <?php echo $relay['spotter_mode'] === 'member'
         ? 'each member under their own call'
@@ -113,7 +119,7 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
   <p class="fineprint">Read-only here on purpose: relay settings are
   edited once, on the
   <a href="<?php echo fphunt_h(rtrim(FPHUNT_SPOT_URL, '/') . '/admin.php'); ?>">spotting page admin</a>
-  (host, port, spotter mode, test connection), stored in the shared
+  (transport, host, port, spotter mode, test connection), stored in the shared
   database, and inherited by <?php echo fphunt_brand_word('name'); ?>
   automatically - so the two pages can never drift apart.</p>
 </section>

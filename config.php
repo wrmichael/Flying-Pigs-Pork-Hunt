@@ -154,6 +154,11 @@ function fphunt_cluster_def($name, $spotName, $value) {
     }
 }
 fphunt_cluster_def('FPHUNT_CLUSTER_ENABLED','FPSPOT_CLUSTER_ENABLED',false);
+// Transport 'telnet'|'dxsummit' (HTTPS web spot; see spot
+// config.php). Normally set live on the spot page admin and
+// inherited via spot_cluster_settings; this is the fallback.
+fphunt_cluster_def('FPHUNT_CLUSTER_TRANSPORT','FPSPOT_CLUSTER_TRANSPORT','telnet');
+fphunt_cluster_def('FPHUNT_DXSUMMIT_URL','FPSPOT_DXSUMMIT_URL','https://www.dxsummit.fi/api/v1/spots');
 // Host may carry an ssl:// or tls:// prefix for TLS-wrapped
 // nodes (often port 443), inherited from the spot config as-is.
 fphunt_cluster_def('FPHUNT_CLUSTER_HOST','FPSPOT_CLUSTER_HOST','');
