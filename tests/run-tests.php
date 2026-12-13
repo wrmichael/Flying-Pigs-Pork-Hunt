@@ -492,6 +492,35 @@ list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
     $now+9300,$cfgDxDown);
 ok($st==='failed', 'dxsummit timeout = failed');
 $dxCalls = array();
+$cfgDxRetry = $cfgDx;
+$cfgDxRetry['http'] = function ($m,$u,$b,$h,$t) use (&$dxCalls) {
+    $dxCalls[] = array($b, implode(' ', $h));
+    return count($dxCalls) === 1
+        ? array(403, '<html>Forbidden</html>', '')
+        : array(200, '{"status":"ok"}', ''); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9350,$cfgDxRetry);
+ok($st==='sent' && count($dxCalls)===2
+   && strpos($dxCalls[1][0],'de_call=AC9HP')!==false
+   && strpos($dxCalls[1][1],'application/x-www-form-urlencoded')!==false
+   && strpos($dxCalls[0][1],'Referer: https://www.dxsummit.fi/')!==false,
+   'dxsummit 403 JSON then form ok = sent noting form retry');
+$cfgDxBothBad = $cfgDx;
+$cfgDxBothBad['http'] = function ($m,$u,$b,$h,$t) {
+    return strpos(implode(' ', $h), 'form-urlencoded') !== false
+        ? array(400, 'bad form', '') : array(403, 'no json here', ''); };
+list($st,) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
+    'freq_khz'=>10116,'mode'=>'CW','fpn'=>5173,'state'=>'PA','heard'=>1),
+    $now+9360,$cfgDxBothBad);
+$dxDetail = $pdo->query("SELECT detail FROM hunt_spots
+    ORDER BY id DESC LIMIT 1")->fetchColumn();
+ok($st==='failed' && strpos($dxDetail,'JSON HTTP 403')!==false
+   && strpos($dxDetail,'no json here')!==false
+   && strpos($dxDetail,'form HTTP 400')!==false
+   && strpos($dxDetail,'bad form')!==false,
+   'dxsummit both encodings fail = failed quoting both');
+$dxCalls = array();
 $cfgDxTest = $cfgDx; $cfgDxTest['test_mode'] = true;
 $cfgDxTest['http'] = function ($m,$u,$b,$h,$t) use (&$dxCalls) {
     $dxCalls[] = $m; return array(200, '[]', ''); };
