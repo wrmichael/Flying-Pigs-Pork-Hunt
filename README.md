@@ -135,7 +135,7 @@ magnitude, and the shared awards roster is never rewritten.
    201; 401/403/422 log `rejected` quoting the response body,
    anything else `failed`, and a missing key logs `failed`
    ("Spothole API key not configured") without posting. Test
-   mode probes `GET /api/v1/options` and reports key/credential
+   mode probes `GET /api/v3/options` and reports key/credential
    presence only — no spot submitted. Spothole can re-post to
    a DX cluster node via upstream Cluster credentials
    (home node default `spothole.app:7300`), but only when the
@@ -144,7 +144,10 @@ magnitude, and the shared awards roster is never rewritten.
    `W8PIG-1` is fine); in member mode, or with no upstream
    password set, spots go to Spothole only and the relay log
    says so. Comment is `FP -nnnn QRP <mode> <power>W <state>`
-   (power when known, ~60 chars). `test_ok`/`sent` require a verified cluster session
+   (power when known, ~60 chars). HTTPS POSTs prefer cURL with
+   an explicit `Content-Length` (stream fallback likewise);
+   secrets are trimmed on use, and a Spothole rejection logs
+   payload size/key names only. `test_ok`/`sent` require a verified cluster session
    (recognisable greeting/prompt back from the node); a silent
    or TLS-garbage endpoint logs `failed`, a node error logs
    `rejected` — never a false success. Relay attempts are logged

@@ -480,6 +480,14 @@
   }
   var secs = window.FPHUNT_POLL || 30;
   setInterval(poll, secs * 1000);
+  // Returning tab / bfcache restore: re-poll now so rows and
+  // Spotted badges don't sit stale (KG5ZID spot-panel lesson).
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) poll();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) poll();
+  });
 
 
   // --- Hunt chat dock: own rooms + optional Morse Listen ----

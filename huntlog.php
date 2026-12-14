@@ -386,6 +386,14 @@ function fphunt_spot_command($spot) {
 // override them, and an explicit $override (tests) wins last.
 // Hunt has no standalone DB of its own, so there is no second
 // editor here - hunt/admin.php shows these read-only.
+// Pasted secrets often carry surrounding whitespace/newlines.
+// Trim on use (spot admin trims on save) and never let CR/LF
+// reach a header line - a broken header block can make a
+// server see an empty body (live Spothole 422, 2026-12-13).
+function fphunt_secret_trim($v) { return trim((string)$v); }
+function fphunt_secret_header_value($v) {
+    return trim(str_replace(array("\r", "\n"), '', (string)$v));
+}
 function fphunt_cluster_cfg($override = null, $pdo = null) {
     $cfg = array('enabled'=>(bool)FPHUNT_CLUSTER_ENABLED,
         'transport'=>defined('FPHUNT_CLUSTER_TRANSPORT')
@@ -393,7 +401,7 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
                 array('dxsummit','spothole'), true)
             ? FPHUNT_CLUSTER_TRANSPORT : 'telnet',
         'spothole_api_key'=>defined('FPHUNT_SPOTHOLE_API_KEY')
-            ? trim((string)FPHUNT_SPOTHOLE_API_KEY) : '',
+            ? fphunt_secret_trim(FPHUNT_SPOTHOLE_API_KEY) : '',
         'spothole_home_node'=>defined('FPHUNT_SPOTHOLE_HOME_NODE')
             && trim((string)FPHUNT_SPOTHOLE_HOME_NODE) !== ''
             ? trim((string)FPHUNT_SPOTHOLE_HOME_NODE)
@@ -401,7 +409,7 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
         'spothole_cluster_call'=>defined('FPHUNT_SPOTHOLE_CLUSTER_CALL')
             ? fphunt_norm_call(FPHUNT_SPOTHOLE_CLUSTER_CALL) : 'W8PIG',
         'spothole_cluster_password'=>defined('FPHUNT_SPOTHOLE_CLUSTER_PASSWORD')
-            ? (string)FPHUNT_SPOTHOLE_CLUSTER_PASSWORD : '',
+            ? fphunt_secret_trim(FPHUNT_SPOTHOLE_CLUSTER_PASSWORD) : '',
         'host'=>trim((string)FPHUNT_CLUSTER_HOST),
         'port'=>(int)FPHUNT_CLUSTER_PORT,
         'call'=>fphunt_norm_call(FPHUNT_CLUSTER_CALL),
@@ -450,7 +458,7 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
     // blank cluster call stays blank (= no upstream); only a
     // blank home node falls back to the Spothole node.
     $cfg['spothole_api_key'] = isset($cfg['spothole_api_key'])
-        ? trim((string)$cfg['spothole_api_key']) : '';
+        ? fphunt_secret_trim($cfg['spothole_api_key']) : '';
     $cfg['spothole_home_node'] = isset($cfg['spothole_home_node'])
         && trim((string)$cfg['spothole_home_node']) !== ''
         ? trim((string)$cfg['spothole_home_node'])
@@ -459,7 +467,7 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
         ? fphunt_norm_call($cfg['spothole_cluster_call']) : '';
     $cfg['spothole_cluster_password'] =
         isset($cfg['spothole_cluster_password'])
-        ? (string)$cfg['spothole_cluster_password'] : '';
+        ? fphunt_secret_trim($cfg['spothole_cluster_password']) : '';
     $cfg['host'] = trim((string)$cfg['host']);
     $cfg['port'] = (int)$cfg['port'];
     if ($cfg['port'] < 1 || $cfg['port'] > 65535) $cfg['port'] = 7300;
@@ -565,7 +573,7 @@ function fphunt_spot_log(PDO $pdo, $user, $spot, $status, $detail, $command, $no
                 ':fq'=>(float)$spot['freq_khz'],
                 ':mode'=>isset($spot['mode']) ? $spot['mode'] : '',
                 ':com'=>fphunt_spot_comment($spot), ':st'=>$status,
-                ':d'=>substr((string)$detail,0,300),
+                ':d'=>substr((string)$detail,0,1200),
                 ':cmd'=>substr((string)$command,0,200), ':now'=>$now));
     } catch (Exception $e) { /* relay result still reported */ }
     // Also mirror into the spot page's relay log (if installed)
@@ -578,7 +586,7 @@ function fphunt_spot_log(PDO $pdo, $user, $spot, $status, $detail, $command, $no
                 ->execute(array(':c'=>fphunt_norm_call($spot['callsign']),
                     ':st'=>$status,
                     ':d'=>substr(fphunt_brand_word('name') . ' spot by ' . $user['call'] . ': '
-                        . (string)$detail, 0, 300),
+                        . (string)$detail, 0, 1200),
                     ':cmd'=>substr((string)$command,0,200), ':now'=>$now));
         } catch (Exception $e) { /* non-fatal */ }
     }
@@ -730,11 +738,69 @@ function fphunt_dxsummit_payload($spot, $deCall) {
         'info' => fphunt_spot_comment($spot, 60),
     );
 }
-function fphunt_dxsummit_http($method, $url, $body, $headers, $timeout) {
+// Generic HTTPS helper shared by DX Summit + Spothole
+// (mirrors spot page). Prefer cURL when available: proper
+// POST body with Content-Length. Stream-wrapper fallback
+// also sends an explicit Content-Length - without one some
+// servers (Spothole behind nginx, live 2026-12-13)
+// authenticated but saw no body fields (422 'must be
+// provided'). $cfg['http'] injection bypasses this in tests.
+function fphunt_https_transport($curlAvailable = null) {
+    if ($curlAvailable === null)
+        $curlAvailable = function_exists('curl_init');
+    return $curlAvailable ? 'curl' : 'stream';
+}
+function fphunt_http_prepare_headers($body, $headers,
+        $forCurl = false) {
+    $out = array();
+    foreach ((array)$headers as $h) {
+        $h = rtrim(str_replace(array("\r", "\n"), '', (string)$h));
+        if ($h === '') continue;
+        if (preg_match('/^(content-length|expect)\s*:/i', $h)) continue;
+        $out[] = $h;
+    }
+    if ($body !== null)
+        $out[] = 'Content-Length: ' . strlen((string)$body);
+    if ($forCurl) $out[] = 'Expect:';
+    return $out;
+}
+function fphunt_https_http_curl($method, $url, $body, $headers,
+        $timeout) {
+    $ch = curl_init($url);
+    if ($ch === false)
+        return array(0, '', 'HTTPS request failed (cURL init)');
+    $timeout = max(1, (int)$timeout);
+    curl_setopt_array($ch, array(
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CUSTOMREQUEST => strtoupper((string)$method),
+        CURLOPT_HTTPHEADER => fphunt_http_prepare_headers(
+            $body, $headers, true),
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_CONNECTTIMEOUT => min(5, $timeout),
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 5,
+    ));
+    if ($body !== null)
+        curl_setopt($ch, CURLOPT_POSTFIELDS, (string)$body);
+    $resp = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $errNo = curl_errno($ch);
+    $err = $errNo ? curl_error($ch) : '';
+    curl_close($ch);
+    if ($resp === false)
+        return array($code, '', $err !== '' ? $err
+            : 'HTTPS request failed (no detail from cURL)');
+    return array($code, (string)$resp, '');
+}
+function fphunt_https_http_stream($method, $url, $body, $headers,
+        $timeout) {
     $ctx = stream_context_create(array(
         'http' => array('method' => $method,
-            'header' => implode("\r\n", $headers),
-            'content' => $body === null ? '' : $body,
+            'header' => implode("\r\n",
+                fphunt_http_prepare_headers($body, $headers)),
+            'content' => $body === null ? '' : (string)$body,
             'timeout' => max(1, (int)$timeout),
             'ignore_errors' => true),
         'ssl' => array('verify_peer' => true, 'verify_peer_name' => true),
@@ -754,6 +820,16 @@ function fphunt_dxsummit_http($method, $url, $body, $headers, $timeout) {
             : 'HTTPS request failed (no detail from PHP)');
     return array($code, $resp, '');
 }
+function fphunt_https_http($method, $url, $body, $headers, $timeout) {
+    if (fphunt_https_transport() === 'curl')
+        return fphunt_https_http_curl(
+            $method, $url, $body, $headers, $timeout);
+    return fphunt_https_http_stream(
+        $method, $url, $body, $headers, $timeout);
+}
+function fphunt_dxsummit_http($method, $url, $body, $headers, $timeout) {
+    return fphunt_https_http($method, $url, $body, $headers, $timeout);
+}
 function fphunt_dxsummit_headers($contentType = 'application/json') {
     // Browser-like headers (their own page sends Referer/Origin;
     // a bare script POST may be refused) + identifying UA.
@@ -767,17 +843,20 @@ function fphunt_dxsummit_headers($contentType = 'application/json') {
 }
 // One POST attempt. Returns [code, body, error, statusField].
 function fphunt_dxsummit_attempt($http, $payload, $formEncoded) {
+    $body = $formEncoded ? http_build_query($payload)
+                         : json_encode($payload);
+    if ($body === false || $body === '')
+        return array(0, '', 'JSON encoding failed ('
+            . json_last_error_msg() . ')', '', true);
     list($code, $resp, $err) = call_user_func($http, 'POST',
-        fphunt_dxsummit_url(),
-        $formEncoded ? http_build_query($payload)
-                     : json_encode($payload),
+        fphunt_dxsummit_url(), $body,
         fphunt_dxsummit_headers($formEncoded
             ? 'application/x-www-form-urlencoded'
             : 'application/json'), 8);
     $data = json_decode((string)$resp, true);
     $status = is_array($data) && isset($data['status'])
         ? (string)$data['status'] : '';
-    return array((int)$code, (string)$resp, (string)$err, $status);
+    return array((int)$code, (string)$resp, (string)$err, $status, false);
 }
 // Short quoted summary of one attempt for the relay log:
 // HTTP code + sanitised/truncated body or transport error.
@@ -795,6 +874,9 @@ function fphunt_dxsummit_submit($cfg, $spot, $deCall) {
     $payload = fphunt_dxsummit_payload($spot, $deCall);
     $att = fphunt_dxsummit_attempt($http, $payload, false);
     list($code, $resp, $err, $status) = $att;
+    if (!empty($att[4]))
+        return array('failed', 'DX Summit payload could not be '
+            . 'encoded: ' . $err . '; spot not sent.');
     if ($code >= 200 && $code < 300 && $status === 'ok')
         return array('sent', 'Sent via DX Summit (dxsummit.fi) as '
             . $payload['de_call']
@@ -864,7 +946,8 @@ function fphunt_dxsummit_test($cfg, $spot, $deCall) {
         . '; no spot submitted.');
 }
 // --- Spothole transport (mirrors spot page) ------------------
-// POST JSON to https://spothole.app/api/v1/spot (OpenAPI
+// POST JSON to https://spothole.app/api/v3/spot (OpenAPI v3;
+// v1 compat wraps body as {spot:body} -> spot.spot -> 422, do not use)
 // verified 2026-12-13): {spot:{dx_call,de_call,freq (Hz),
 // time (epoch),mode,comment,activities:['QRP']},
 // handling:{upstream_providers:['Cluster'],
@@ -884,7 +967,7 @@ function fphunt_dxsummit_test($cfg, $spot, $deCall) {
 function fphunt_spothole_url() {
     return defined('FPHUNT_SPOTHOLE_URL') && FPHUNT_SPOTHOLE_URL !== ''
         ? (string)FPHUNT_SPOTHOLE_URL
-        : 'https://spothole.app/api/v1/spot';
+        : 'https://spothole.app/api/v3/spot';
 }
 function fphunt_spothole_options_url() {
     $url = fphunt_spothole_url();
@@ -944,7 +1027,7 @@ function fphunt_spothole_upstream($cfg, $deCall) {
     $homeNode = isset($cfg['spothole_home_node'])
         ? trim((string)$cfg['spothole_home_node']) : '';
     if (!isset($cfg['spothole_cluster_password'])
-        || (string)$cfg['spothole_cluster_password'] === '')
+        || fphunt_secret_trim($cfg['spothole_cluster_password']) === '')
         return array(false, 'Spothole only, no upstream Cluster '
             . '(upstream cluster password not set)');
     if ($credCall === '' || $homeNode === ''
@@ -977,7 +1060,7 @@ function fphunt_spothole_payload($cfg, $spot, $deCall, $now = null) {
             'upstream_credentials' => array('Cluster' => array(
                 'home_node' => trim((string)$cfg['spothole_home_node']),
                 'callsign' => fphunt_norm_call($cfg['spothole_cluster_call']),
-                'password' => (string)$cfg['spothole_cluster_password'],
+                'password' => fphunt_secret_trim($cfg['spothole_cluster_password']),
             )),
         );
     }
@@ -990,16 +1073,22 @@ function fphunt_spothole_headers($cfg) {
         'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club; https://fpqrp.org/)',
     );
     if (isset($cfg['spothole_api_key'])
-        && trim((string)$cfg['spothole_api_key']) !== '')
-        $headers[] = 'X-API-Key: ' . trim((string)$cfg['spothole_api_key']);
+        && fphunt_secret_header_value($cfg['spothole_api_key']) !== '')
+        $headers[] = 'X-API-Key: '
+            . fphunt_secret_header_value($cfg['spothole_api_key']);
     return $headers;
 }
 // Belt and braces: a quoted server body/error must never leak
 // the API key or cluster password into the relay log.
 function fphunt_spothole_scrub($text, $cfg) {
     foreach (array('spothole_api_key','spothole_cluster_password') as $k) {
-        if (isset($cfg[$k]) && (string)$cfg[$k] !== '')
-            $text = str_replace((string)$cfg[$k], '(redacted)', (string)$text);
+        if (!isset($cfg[$k])) continue;
+        foreach (array_unique(array((string)$cfg[$k],
+                fphunt_secret_trim($cfg[$k]),
+                fphunt_secret_header_value($cfg[$k]))) as $secret) {
+            if ($secret !== '')
+                $text = str_replace($secret, '(redacted)', (string)$text);
+        }
     }
     return (string)$text;
 }
@@ -1007,10 +1096,38 @@ function fphunt_spothole_http($method, $url, $body, $headers, $timeout) {
     // Same generic HTTPS helper as the DX Summit transport.
     return fphunt_dxsummit_http($method, $url, $body, $headers, $timeout);
 }
+// Diagnostic for a rejected spot: payload size + key names
+// only (no values, no secrets).
+function fphunt_spothole_payload_diag($payload, $body) {
+    $spotKeys = isset($payload['spot']) && is_array($payload['spot'])
+        ? implode(',', array_keys($payload['spot'])) : '';
+    return ' [payload ' . strlen((string)$body) . ' bytes; keys '
+        . implode(',', array_keys((array)$payload))
+        . '; spot keys ' . $spotKeys . ']';
+}
+
+// Full sent payload for relay log: JSON verbatim except cluster
+// password redacted by value and field pattern; API key is a
+// header, never in payload. Truncated ~500 chars.
+function fphunt_spothole_payload_log($json, $cfg) {
+    $safe = fphunt_spothole_scrub((string)$json, $cfg);
+    $safe = preg_replace('/"password"\s*:\s*"[^"]*"/',
+        '"password":"[redacted]"', $safe);
+    if (strlen($safe) > 500)
+        $safe = substr($safe, 0, 500) . '...[truncated]';
+    return ' [sent payload: ' . $safe . ']';
+}
+// Spothole replies JSON string: "OK" upstream success, or
+// 201 "Warning - ... saved to Spothole only" upstream failure.
+function fphunt_spothole_response_text($resp) {
+    $d = json_decode(trim((string)$resp), true);
+    if (is_string($d)) return trim($d);
+    return trim(trim((string)$resp), '"');
+}
 // Returns [status, detail]: sent|rejected|failed.
 function fphunt_spothole_submit($cfg, $spot, $deCall, $now = null) {
     if (!isset($cfg['spothole_api_key'])
-        || trim((string)$cfg['spothole_api_key']) === '')
+        || fphunt_secret_header_value($cfg['spothole_api_key']) === '')
         return array('failed', 'Spothole API key not configured '
             . '(an admin enters the key from M0TRT in the spot page '
             . 'relay settings); spot not sent.');
@@ -1018,26 +1135,46 @@ function fphunt_spothole_submit($cfg, $spot, $deCall, $now = null) {
         ? $cfg['http'] : 'fphunt_spothole_http';
     list($payload, $upstream, $note) =
         fphunt_spothole_payload($cfg, $spot, $deCall, $now);
+    $json = json_encode($payload);
+    if ($json === false || $json === '')
+        return array('failed', 'Spothole payload could not be '
+            . 'JSON-encoded (' . json_last_error_msg()
+            . '); spot not sent.');
     list($code, $resp, $err) = call_user_func($http, 'POST',
-        fphunt_spothole_url(), json_encode($payload),
+        fphunt_spothole_url(), $json,
         fphunt_spothole_headers($cfg), 8);
     $code = (int)$code;
     $quote = fphunt_cluster_quote(
         fphunt_spothole_scrub($err !== '' ? $err : $resp, $cfg), 160);
-    if ($code === 201)
+    $respText = fphunt_spothole_response_text(
+        fphunt_spothole_scrub($resp, $cfg));
+    if ($code >= 200 && $code < 300
+            && strcasecmp($respText, 'OK') === 0)
         return array('sent', 'Sent via Spothole (spothole.app) as '
-            . $payload['spot']['de_call'] . ' (' . $note . ').');
+            . $payload['spot']['de_call'] . ' (' . $note . ').'
+            . ' [response: "OK"]'
+            . fphunt_spothole_payload_log($json, $cfg));
+    if ($code >= 200 && $code < 300)
+        return array('failed', 'Spothole accepted the spot as '
+            . $payload['spot']['de_call'] . ' but upstream failed: '
+            . fphunt_cluster_quote($respText !== '' ? $respText
+                : '(empty body)', 200)
+            . ' [response: ' . fphunt_cluster_quote($respText, 200) . ']'
+            . fphunt_spothole_payload_log($json, $cfg)
+            . '; spot not sent to the cluster.');
     if (in_array($code, array(401, 403, 422), true))
         return array('rejected', 'Spothole rejected the spot as '
             . $payload['spot']['de_call'] . ' (HTTP ' . $code . '): '
-            . $quote . '; spot not sent.');
+            . $quote . fphunt_spothole_payload_diag($payload, $json)
+            . fphunt_spothole_payload_log($json, $cfg)
+            . '; spot not sent.');
     if ($err !== '' || $code === 0)
         return array('failed', 'Spothole HTTPS POST failed: '
             . $quote . '; spot not sent.');
     return array('failed', 'Spothole answered HTTP ' . $code . ': '
         . $quote . '; spot not sent.');
 }
-// Test mode: GET /api/v1/options reachability + key/credential
+// Test mode: GET /api/v3/options reachability + key/credential
 // presence only, NO post. Returns [status, detail]:
 // test_ok|failed. Secrets are reported set/not set only.
 function fphunt_spothole_test($cfg, $spot, $deCall, $now = null) {
@@ -1065,7 +1202,7 @@ function fphunt_spothole_test($cfg, $spot, $deCall, $now = null) {
         return array('failed', 'Spothole endpoint answered HTTP '
             . $code . '; no spot submitted.');
     $keySet = isset($cfg['spothole_api_key'])
-        && trim((string)$cfg['spothole_api_key']) !== '';
+        && fphunt_secret_header_value($cfg['spothole_api_key']) !== '';
     if (!$keySet)
         return array('failed', 'Spothole endpoint reachable (HTTP '
             . $code . ') but Spothole API key not configured '

@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
 // Pork Hunt tests: cross-reference logic + graceful degradation.
 // php tests/run-tests.php
 error_reporting(E_ALL);
@@ -574,7 +575,7 @@ $shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
 ok($st==='sent' && strpos($msg,'via Spothole as W8PIG')!==false,
    'spothole spot em sent as fixed W8PIG');
 ok($shCalls[0][0]==='POST'
-   && $shCalls[0][1]==='https://spothole.app/api/v1/spot'
+   && $shCalls[0][1]==='https://spothole.app/api/v3/spot'
    && strpos($shCalls[0][3],'X-API-Key: test-api-key')!==false,
    'spothole POSTs to API with X-API-Key header');
 ok($shBody['spot']['dx_call']==='K3TEA'
@@ -668,7 +669,7 @@ list($st,$msg) = fphunt_spot_em($pdo,$user,array('callsign'=>'K3TEA',
 $shDetail = (string)$pdo->query("SELECT detail FROM hunt_spots
     ORDER BY id DESC LIMIT 1")->fetchColumn();
 ok($st==='test_ok'
-   && $shCalls===array(array('GET','https://spothole.app/api/v1/options'))
+   && $shCalls===array(array('GET','https://spothole.app/api/v3/options'))
    && strpos($shDetail,'API key set')!==false
    && strpos($shDetail,'upstream Cluster via spothole.app:7300')!==false
    && strpos($shDetail,'test-api-key')===false
@@ -694,6 +695,97 @@ ok(fphunt_spothole_mode('LSB')==='SSB'
    && fphunt_spothole_mode('SSTV')===''
    && fphunt_spothole_base_call('W8PIG-1')==='W8PIG',
    'spothole mode enum + base call mapping');
+
+// --- Spothole 422 regression (2026-12-13): body must arrive ---
+ok(fphunt_https_transport(true)==='curl'
+   && fphunt_https_transport(false)==='stream',
+   'https transport selection curl/stream');
+$prepBody = '{"spot":{"dx_call":"K3TEA"}}';
+$prep = fphunt_http_prepare_headers($prepBody, array(
+    'Content-Type: application/json',
+    "X-API-Key: padded-key\r\nInjected: nope",
+    'Content-Length: 999'), true);
+ok(in_array('Content-Length: '.strlen($prepBody), $prep, true)
+   && !in_array('Content-Length: 999', $prep, true)
+   && in_array('Expect:', $prep, true)
+   && strpos(implode("\n", $prep), "\r")===false,
+   'http headers: exact Content-Length, stale dropped, CR/LF stripped');
+ok(strpos(implode(' ', fphunt_http_prepare_headers(
+       null, array('Accept: application/json'))),
+       'Content-Length')===false,
+   'http headers: GET body null has no Content-Length');
+$sh422Calls = array();
+$cfg422 = $cfgSh;
+$cfg422['spothole_api_key'] = "  key-422\r\n";
+$cfg422['spothole_cluster_password'] = " pw-422 \n";
+$cfg422['http'] = function ($m,$u,$b,$h,$t) use (&$sh422Calls) {
+    $sh422Calls[] = array($m,$u,$b,$h);
+    return array(422, "Error - 'time', 'dx_call', 'freq' and "
+        . "'de_call' must be provided as a minimum.", '');
+};
+list($st422,$detail422) = fphunt_spothole_submit($cfg422,
+    array('callsign'=>'K3TEA','freq_khz'=>10116,'mode'=>'CW',
+        'fpn'=>5173,'state'=>'PA','power'=>5),
+    'W8PIG', $now+10500);
+$body422 = json_decode($sh422Calls[0][2], true);
+ok($st422==='rejected' && is_array($body422)
+   && $body422['spot']['dx_call']==='K3TEA'
+   && $body422['spot']['de_call']==='W8PIG'
+   && $body422['spot']['freq']===10116000
+   && $body422['spot']['time']===$now+10500
+   && $body422['handling']['upstream_credentials']['Cluster']
+       ['password']==='pw-422',
+   'spothole 422 mock: body JSON has required spot fields');
+ok(in_array('X-API-Key: key-422', $sh422Calls[0][3], true)
+   && strpos($detail422, 'payload '.strlen($sh422Calls[0][2])
+       .' bytes; keys spot,handling; spot keys dx_call,de_call,'
+       .'freq,time,comment,activities,mode')!==false
+   && strpos($detail422,'key-422')===false
+   && strpos($detail422,'pw-422')===false,
+   'spothole 422 mock: trimmed key header, diag logged, no secrets');
+$shJsonCalls = 0;
+// 201 Warning = upstream failed, not sent; payload logged redacted
+$cfgWarn = $cfgSh;
+$cfgWarn['http'] = function ($m,$u,$b,$h,$t) {
+    return array(201, '"Warning - cluster login failed. The spot was saved to Spothole only."', ''); };
+list($stWarn,$detailWarn) = fphunt_spothole_submit($cfgWarn,
+    array('callsign'=>'K3TEA','freq_khz'=>10116,'mode'=>'CW',
+        'fpn'=>5173,'state'=>'PA'), 'W8PIG', $now+10500);
+ok($stWarn==='failed' && strpos($detailWarn,'Warning')!==false
+   && strpos($detailWarn,'sent payload')!==false
+   && strpos($detailWarn,'"password":"[redacted]"')!==false
+   && strpos($detailWarn,'test-cluster-pw')===false
+   && strpos($detailWarn,'test-api-key')===false,
+   'spothole 201 Warning = failed, payload logged redacted');
+$cfgOk = $cfgSh;
+$cfgOk['http'] = function ($m,$u,$b,$h,$t) {
+    return array(201, '"OK"', ''); };
+list($stOk,$detailOk) = fphunt_spothole_submit($cfgOk,
+    array('callsign'=>'K3TEA','freq_khz'=>10116,'mode'=>'CW',
+        'fpn'=>5173,'state'=>'PA'), 'W8PIG', $now+10550);
+ok($stOk==='sent' && strpos($detailOk,'[response: "OK"]')!==false
+   && strpos($detailOk,'sent payload')!==false,
+   'spothole 201 "OK" = sent with response+payload logged');
+$cfgJson = $cfgSh;
+$cfgJson['spothole_cluster_password'] = "\xB1\x31";
+$cfgJson['http'] = function ($m,$u,$b,$h,$t) use (&$shJsonCalls) {
+    $shJsonCalls++; return array(201,'OK',''); };
+list($stJson,$detailJson) = fphunt_spothole_submit($cfgJson,
+    array('callsign'=>'K3TEA','freq_khz'=>10116,'mode'=>'CW',
+        'fpn'=>5173,'state'=>'PA'), 'W8PIG', $now+10600);
+ok($stJson==='failed' && $shJsonCalls===0
+   && strpos($detailJson,'JSON-encoded')!==false,
+   'spothole json_encode failure = failed, no POST');
+$dxJsonCalls = 0;
+$cfgDxJson = $cfgDx;
+$cfgDxJson['http'] = function ($m,$u,$b,$h,$t) use (&$dxJsonCalls) {
+    $dxJsonCalls++; return array(200,'{"status":"ok"}',''); };
+list($stDxJson,$detailDxJson) = fphunt_dxsummit_submit($cfgDxJson,
+    array('callsign'=>'K3TEA','freq_khz'=>10116,'mode'=>'CW',
+        'fpn'=>5173,'state'=>"\xB1\x31"), 'W8PIG');
+ok($stDxJson==='failed' && $dxJsonCalls===0
+   && strpos($detailDxJson,'could not be encoded')!==false,
+   'dxsummit json_encode failure = failed, no POST');
 // Spothole settings inherited from spot admin DB rows.
 foreach (array('transport'=>'spothole',
     'spothole_api_key'=>'db-key',

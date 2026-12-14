@@ -173,7 +173,7 @@ fphunt_cluster_def('FPHUNT_DXSUMMIT_URL','FPSPOT_DXSUMMIT_URL','https://www.dxsu
 // to a DX cluster node; the credential callsign's base must
 // match the spotter (de_call), so upstream works in fixed
 // W8PIG spotter mode (SSID on the credential call is fine).
-fphunt_cluster_def('FPHUNT_SPOTHOLE_URL','FPSPOT_SPOTHOLE_URL','https://spothole.app/api/v1/spot');
+fphunt_cluster_def('FPHUNT_SPOTHOLE_URL','FPSPOT_SPOTHOLE_URL','https://spothole.app/api/v3/spot');
 fphunt_cluster_def('FPHUNT_SPOTHOLE_API_KEY','FPSPOT_SPOTHOLE_API_KEY','');
 fphunt_cluster_def('FPHUNT_SPOTHOLE_HOME_NODE','FPSPOT_SPOTHOLE_HOME_NODE','spothole.app:7300');
 fphunt_cluster_def('FPHUNT_SPOTHOLE_CLUSTER_CALL','FPSPOT_SPOTHOLE_CLUSTER_CALL','W8PIG');
