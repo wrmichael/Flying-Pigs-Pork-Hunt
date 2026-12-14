@@ -109,11 +109,11 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
         ? 'each member under their own call'
         : 'fixed ' . fphunt_h($relay['fixed_call']); ?>
     <?php echo $relay['test_mode'] ? '&middot; TEST MODE (no spots sent)' : ''; ?>
-    &middot; API key <?php echo $relay['spothole_api_key'] !== '' ? 'set' : 'not set'; ?>
+    &middot; API key <?php echo trim((string)$relay['spothole_api_key']) !== '' ? 'set' : 'not set'; ?>
     &middot; upstream Cluster: <?php echo fphunt_h($relay['spothole_home_node']); ?>
     as <?php echo $relay['spothole_cluster_call'] !== ''
         ? fphunt_h($relay['spothole_cluster_call']) : '(blank)'; ?>,
-    cluster password <?php echo $relay['spothole_cluster_password'] !== '' ? 'set' : 'not set'; ?>
+    cluster password <?php echo trim((string)$relay['spothole_cluster_password']) !== '' ? 'set' : 'not set'; ?>
     (upstream only when the credential call matches the spotter -
     fixed <?php echo fphunt_h($relay['fixed_call']); ?> mode; member
     mode spots go to Spothole only)
@@ -132,6 +132,10 @@ function admin_field($label, $name, $value, $min, $max, $hint) {
   &middot; password <?php echo $relay['password'] !== '' ? 'set' : 'not set'; ?>
   <?php endif; ?>
   &middot; source: <?php echo fphunt_h($relay['source']); ?></p>
+  <p>Discord webhook relay: <strong><?php echo !empty($relay['discord_enabled']) ? 'enabled' : 'disabled'; ?></strong>
+  &middot; webhook URL <?php echo trim((string)$relay['discord_webhook_url']) !== '' ? 'set' : 'not set'; ?>
+  &middot; events: <?php echo fphunt_h($relay['discord_events']); ?>
+  (edited on the spot page admin, inherited here)</p>
   <p class="fineprint">Read-only here on purpose: relay settings are
   edited once, on the
   <a href="<?php echo fphunt_h(rtrim(FPHUNT_SPOT_URL, '/') . '/admin.php'); ?>">spotting page admin</a>

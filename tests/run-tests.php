@@ -1112,6 +1112,71 @@ ok(strpos($adminHtml, '<section class="panel">' . "\n  <h2>Rooms right now</h2>"
    'admin rooms panel not collapsible');
 
 
+// Discord webhook relay (mock HTTP via cfgOverride hook)
+$dcUrl = 'https://discord.com/api/webhooks/123456789/test-token_ABC-123';
+ok(fphunt_discord_valid_webhook_url($dcUrl)
+   && !fphunt_discord_valid_webhook_url('https://evil.example/x'),
+   'discord webhook URL validation (hunt)');
+$dcSpot = array('callsign'=>'K3TEA','fpn'=>-5173,'state'=>'PA',
+    'freq_khz'=>7030.1,'mode'=>'CW','comment'=>'CQ @everyone');
+$dcPayload = fphunt_discord_payload($dcSpot);
+ok($dcPayload['username'] === 'W8PIG Spots'
+   && $dcPayload['allowed_mentions'] === array('parse'=>array())
+   && strpos($dcPayload['content'],
+       'K3TEA (FP -5173, PA) on 7030.1 kHz CW') !== false,
+   'discord payload: mentions disabled, format (hunt)');
+$dcCalls = array();
+$dcHttp = function($m,$u,$b,$h,$t) use (&$dcCalls) {
+    $dcCalls[] = array($m,$u,$b); return array(204,'',''); };
+$dcCfg = fphunt_cluster_cfg(array('discord_enabled'=>true,
+    'discord_webhook_url'=>$dcUrl,'discord_events'=>'new_qsy',
+    '_discord_http'=>$dcHttp), $pdo);
+ok($dcCfg['discord_enabled'] === true
+   && $dcCfg['discord_webhook_url'] === $dcUrl,
+   'discord settings inherited/normalised (hunt)');
+list($dcSt) = fphunt_discord_post($pdo,$user,$dcSpot,$dcCfg,
+    $now + 300000);
+ok($dcSt === 'discord_sent' && count($dcCalls) === 1
+   && strpos($dcCalls[0][2], '"allowed_mentions":{"parse":[]}') !== false,
+   'discord post sent via mock webhook (hunt)');
+list($dcSt2) = fphunt_discord_post($pdo,$user,$dcSpot,$dcCfg,
+    $now + 300030);
+ok($dcSt2 === 'deduped' && count($dcCalls) === 1,
+   'discord dedupe identical within 60s (hunt)');
+$dcOff = $dcCfg; $dcOff['discord_enabled'] = false;
+list($dcSt3) = fphunt_discord_post($pdo,$user,$dcSpot,$dcOff,
+    $now + 300100);
+ok($dcSt3 === 'disabled' && count($dcCalls) === 1,
+   'discord disabled = no post (hunt)');
+$dcFail = $dcCfg;
+$dcFail['_discord_http'] = function($m,$u,$b,$h,$t) use ($dcUrl) {
+    return array(404, 'unknown ' . $dcUrl, ''); };
+$dcSpot2 = $dcSpot; $dcSpot2['freq_khz'] = 14060;
+list($dcSt4) = fphunt_discord_post($pdo,$user,$dcSpot2,$dcFail,
+    $now + 300200);
+$dcLog = '';
+if (fphunt_table_exists($pdo,'spot_relay_log'))
+    $dcLog = (string)$pdo->query("SELECT detail FROM spot_relay_log
+        WHERE status='discord_failed' ORDER BY id DESC LIMIT 1")
+        ->fetchColumn();
+ok($dcSt4 === 'discord_failed'
+   && strpos($dcLog, 'test-token') === false,
+   'discord failure logged, webhook redacted (hunt)');
+// Spot 'em with cluster off still posts to Discord
+$dcCalls2 = array();
+list($dcSt5, $dcMsg5) = fphunt_spot_em($pdo,$user,
+    array('callsign'=>'N8IE','freq_khz'=>3560,'mode'=>'CW',
+        'fpn'=>-6,'state'=>'OH','comment'=>'','heard'=>true),
+    $now + 300300,
+    array('enabled'=>false,'discord_enabled'=>true,
+        'discord_webhook_url'=>$dcUrl,
+        '_discord_http'=>function($m,$u,$b,$h,$t) use (&$dcCalls2) {
+            $dcCalls2[] = $b; return array(204,'',''); }));
+ok($dcSt5 === 'disabled' && count($dcCalls2) === 1
+   && strpos($dcMsg5, 'Posted to Discord') !== false,
+   'spot-em cluster off still posts Discord (hunt)');
+
+
 echo "\n$pass passed, $fail failed\n";
 
 exit($fail ? 1 : 0);

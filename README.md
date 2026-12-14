@@ -293,3 +293,13 @@ seeded demo DB.
 - Should worked/no-need piggies be hideable (filter chip)?
 - WAP panel: link only until WAP merges into awards (per Wayne).
 - GitHub repo + deploy only after Wayne approves samples.
+
+## Discord webhook relay
+
+"Spot 'em" also posts to the FP Discord channel when the
+Discord webhook relay is enabled on the spot page admin
+(settings inherited via `spot_cluster_settings`; hunt admin
+shows them read-only). Same message format as Sty self-spots,
+mentions disabled, webhook URL write-only/never logged,
+identical messages deduped for 60 seconds. Works even while
+the cluster relay is off.

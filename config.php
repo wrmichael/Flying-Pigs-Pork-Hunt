@@ -206,4 +206,9 @@ fphunt_cluster_def('FPHUNT_CLUSTER_RATE_EXEMPT','FPSPOT_CLUSTER_RATE_EXEMPT','AC
 // public, risk is node impersonation). See spot config.php.
 fphunt_cluster_def('FPHUNT_CLUSTER_TLS_VERIFY','FPSPOT_CLUSTER_TLS_VERIFY',false);
 fphunt_cluster_def('FPHUNT_CLUSTER_CONNECT_TIMEOUT','FPSPOT_CLUSTER_CONNECT_TIMEOUT',5);
+// Discord webhook relay (inherited from spot admin DB normally;
+// webhook URL secret in config.local.php only, never shipped).
+fphunt_cluster_def('FPHUNT_DISCORD_ENABLED','FPSPOT_DISCORD_ENABLED',false);
+fphunt_cluster_def('FPHUNT_DISCORD_WEBHOOK_URL','FPSPOT_DISCORD_WEBHOOK_URL','');
+fphunt_cluster_def('FPHUNT_DISCORD_EVENTS','FPSPOT_DISCORD_EVENTS','new_qsy');
 fphunt_cluster_def('FPHUNT_CLUSTER_READ_TIMEOUT','FPSPOT_CLUSTER_READ_TIMEOUT',3);

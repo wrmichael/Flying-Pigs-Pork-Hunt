@@ -422,6 +422,12 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
         'min_interval'=>(int)FPHUNT_CLUSTER_MIN_INTERVAL_MIN,
         'rate_exempt'=>defined('FPHUNT_CLUSTER_RATE_EXEMPT')
             ? (string)FPHUNT_CLUSTER_RATE_EXEMPT : 'AC9HP',
+        'discord_enabled'=>defined('FPHUNT_DISCORD_ENABLED')
+            ? (bool)FPHUNT_DISCORD_ENABLED : false,
+        'discord_webhook_url'=>defined('FPHUNT_DISCORD_WEBHOOK_URL')
+            ? fphunt_secret_trim(FPHUNT_DISCORD_WEBHOOK_URL) : '',
+        'discord_events'=>defined('FPHUNT_DISCORD_EVENTS')
+            ? (string)FPHUNT_DISCORD_EVENTS : 'new_qsy',
         'tls_verify'=>defined('FPHUNT_CLUSTER_TLS_VERIFY')
             ? (bool)FPHUNT_CLUSTER_TLS_VERIFY : false,
         'connect_timeout'=>(int)FPHUNT_CLUSTER_CONNECT_TIMEOUT,
@@ -433,7 +439,9 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
                 'spotter_mode','fixed_call','password',
                 'min_interval','rate_exempt','tls_verify',
                 'spothole_api_key','spothole_home_node',
-                'spothole_cluster_call','spothole_cluster_password');
+                'spothole_cluster_call','spothole_cluster_password',
+                'discord_enabled','discord_webhook_url',
+                'discord_events');
             $overrode = false;
             foreach ($pdo->query("SELECT key,value FROM spot_cluster_settings")
                      as $r) {
@@ -447,8 +455,18 @@ function fphunt_cluster_cfg($override = null, $pdo = null) {
     }
     if (is_array($override)) $cfg = array_merge($cfg, $override);
     // Normalise types/ranges whatever the source was.
-    foreach (array('enabled','test_mode','tls_verify') as $k)
+    foreach (array('enabled','test_mode','tls_verify',
+                   'discord_enabled') as $k)
         $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
+    $cfg['discord_webhook_url'] = fphunt_secret_trim(
+        isset($cfg['discord_webhook_url'])
+            ? $cfg['discord_webhook_url'] : '');
+    if (!fphunt_discord_valid_webhook_url($cfg['discord_webhook_url']))
+        $cfg['discord_webhook_url'] = '';
+    $cfg['discord_events'] = in_array(
+        isset($cfg['discord_events']) ? (string)$cfg['discord_events'] : '',
+        array('new','new_qsy','new_qsy_qrt'), true)
+        ? (string)$cfg['discord_events'] : 'new_qsy';
     $cfg['transport'] = isset($cfg['transport'])
         && in_array($cfg['transport'],
             array('dxsummit','spothole'), true)
@@ -1223,6 +1241,119 @@ function fphunt_spothole_test($cfg, $spot, $deCall, $now = null) {
 // ssl:// or tls:// prefix (TLS-wrapped nodes, often :443),
 // inherited from the spot page config when present.
 // Never throws; no real node is contacted unless configured.
+
+// --- Discord webhook relay (mirrors spot page) ---------------
+// Spot 'em posts to the FP Discord channel webhook, settings
+// inherited from spot_cluster_settings (edited on spot admin).
+// Webhook URL is a secret: never displayed/logged, redacted
+// from errors. allowed_mentions parse=[] - comments can never
+// ping @everyone/@here/roles. Independent of cluster relay.
+function fphunt_discord_valid_webhook_url($url) {
+    $url = trim((string)$url);
+    if ($url === '') return false;
+    $p = parse_url($url);
+    if (!$p || !isset($p['scheme'], $p['host'], $p['path']))
+        return false;
+    if (strtolower($p['scheme']) !== 'https') return false;
+    if (!in_array(strtolower($p['host']), array('discord.com',
+            'discordapp.com','canary.discord.com',
+            'ptb.discord.com'), true)) return false;
+    if (isset($p['user']) || isset($p['pass'])
+        || isset($p['port']) || isset($p['query'])
+        || isset($p['fragment'])) return false;
+    return (bool)preg_match(
+        '#^/api/webhooks/[0-9]+/[A-Za-z0-9._-]+/?$#', $p['path']);
+}
+function fphunt_discord_redact($text, $url) {
+    $text = (string)$text;
+    $url = trim((string)$url);
+    if ($url !== '') $text = str_replace($url, '[webhook]', $text);
+    return preg_replace(
+        '#https://[a-z.]*discord(app)?\.com/api/webhooks/\S+#i',
+        '[webhook]', $text);
+}
+function fphunt_discord_message($spot) {
+    $who = fphunt_norm_call($spot['callsign']);
+    $bits = array();
+    if (!empty($spot['fpn']) && (int)$spot['fpn'] !== 0)
+        $bits[] = 'FP ' . fphunt_fpn($spot['fpn']);
+    if (!empty($spot['state']))
+        $bits[] = strtoupper(trim((string)$spot['state']));
+    elseif (!empty($spot['country']))
+        $bits[] = trim((string)$spot['country']);
+    if ($bits) $who .= ' (' . implode(', ', $bits) . ')';
+    $freq = rtrim(rtrim(number_format(
+        (float)$spot['freq_khz'], 1, '.', ''), '0'), '.');
+    $line = "\xF0\x9F\x90\xB7 " . $who . ' on ' . $freq . ' kHz '
+        . strtoupper(trim((string)$spot['mode']));
+    if (isset($spot['power_w']) && $spot['power_w'] !== null
+        && $spot['power_w'] !== '')
+        $line .= ', ' . rtrim(rtrim(number_format(
+            (float)$spot['power_w'], 1, '.', ''), '0'), '.') . 'W';
+    $comment = fphunt_sanitise_comment(
+        isset($spot['comment']) ? $spot['comment'] : '', 80);
+    $comment = str_replace(array('\\','*','_','~','|'),
+        array('\\\\','\\*','\\_','\\~','\\|'), $comment);
+    if ($comment !== '') $line .= ' - ' . $comment;
+    return $line . ' - https://fpqrp.org/spot/';
+}
+function fphunt_discord_payload($spot) {
+    return array('username' => 'W8PIG Spots',
+        'content' => fphunt_discord_message($spot),
+        'allowed_mentions' => array('parse' => array()));
+}
+// Returns [status, message]: disabled/deduped/discord_sent/
+// discord_failed. Dedupe identical message within 60s via
+// hunt_spots + mirrored spot_relay_log. $http injectable:
+// cfgOverride['_discord_http'] in tests.
+function fphunt_discord_post(PDO $pdo, $user, $spot, $cfg,
+        $now = null, $http = null) {
+    $now = $now === null ? time() : (int)$now;
+    $url = isset($cfg['discord_webhook_url'])
+        ? fphunt_secret_trim($cfg['discord_webhook_url']) : '';
+    if (empty($cfg['discord_enabled'])
+        || !fphunt_discord_valid_webhook_url($url))
+        return array('disabled', '');
+    $payload = fphunt_discord_payload($spot);
+    $command = 'DISCORD NEW ' . fphunt_norm_call($spot['callsign'])
+        . ' ' . number_format((float)$spot['freq_khz'], 1, '.', '');
+    // hunt_spots detail is exact; the spot_relay_log mirror is
+    // prefixed, so dedupe against hunt_spots (spot page dedupes
+    // its own identical rows in spot_relay_log).
+    if (fphunt_table_exists($pdo, 'hunt_spots')) {
+        try {
+            $stmt = $pdo->prepare("SELECT COUNT(*) FROM hunt_spots
+                WHERE status='discord_sent' AND command=:cmd
+                AND detail=:d AND created_at > :since");
+            $stmt->execute(array(':cmd' => $command,
+                ':d' => 'Discord: ' . $payload['content'],
+                ':since' => $now - 60));
+            if ((int)$stmt->fetchColumn() > 0)
+                return array('deduped', '');
+        } catch (Exception $e) { /* non-fatal */ }
+    }
+    if ($http === null)
+        $http = isset($cfg['_discord_http']) ? $cfg['_discord_http']
+            : 'fphunt_https_http';
+    list($code, $resp, $err) = call_user_func($http, 'POST', $url,
+        json_encode($payload),
+        array('Content-Type: application/json',
+            'User-Agent: FlyingPigsHunt/1.0 (https://fpqrp.org/hunt/)'),
+        5);
+    if ($code === 200 || $code === 204) {
+        fphunt_spot_log($pdo, $user, $spot, 'discord_sent',
+            'Discord: ' . $payload['content'], $command, $now);
+        return array('discord_sent', 'Posted to Discord.');
+    }
+    $why = $err !== '' ? $err
+        : ('HTTP ' . (int)$code . ' '
+            . fphunt_sanitise_comment((string)$resp, 160));
+    fphunt_spot_log($pdo, $user, $spot, 'discord_failed',
+        'Discord post failed: ' . fphunt_discord_redact($why, $url),
+        $command, $now);
+    return array('discord_failed', '');
+}
+
 function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null) {
     $now = $now === null ? time() : (int)$now;
     if (!$user) return array('logged_out', 'Log in to spot piggies.');
@@ -1245,9 +1376,12 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
         || ($cfg['transport'] === 'telnet' && $cfg['host'] === '')) {
         fphunt_spot_log($pdo,$user,$spot,'disabled',
             'Cluster relay not enabled/configured.',$command,$now);
+        list(, $discordMsg) = fphunt_discord_post(
+            $pdo, $user, $spot, $cfg, $now);
         return array('disabled', 'Cluster relay is off - spot not sent. '
             . '(An admin enables it in the spot page relay settings; '
-            . $call . ' is still on the ' . fphunt_brand_word('noun') . ' list here.)');
+            . $call . ' is still on the ' . fphunt_brand_word('noun') . ' list here.)'
+            . ($discordMsg !== '' ? ' ' . $discordMsg : ''));
     }
     // Rate limits: one relay per member per interval (spot page
     // rule), plus same-station repeat guard across members.
@@ -1297,11 +1431,15 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
         }
         list($st, $detail) = fphunt_dxsummit_submit($cfg, $spot, $loginCall);
         fphunt_spot_log($pdo,$user,$spot,$st,$detail,$command,$now);
-        if ($st === 'sent')
+        if ($st === 'sent') {
+            list(, $discordMsg) = fphunt_discord_post(
+                $pdo, $user, $spot, $cfg, $now);
             return array('sent', 'Spotted ' . $call . ' via DX Summit as '
                 . $loginCall . ' - other piggies can '
                 . fphunt_brand_word('verb') . ' them now. '
-                . 'It should appear on DXWatch shortly.');
+                . 'It should appear on DXWatch shortly.'
+                . ($discordMsg !== '' ? ' ' . $discordMsg : ''));
+        }
         if ($st === 'rejected')
             return array('rejected', 'DX Summit rejected the spot - '
                 . 'not sent. An admin can check the relay log.');
@@ -1321,11 +1459,15 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
         }
         list($st, $detail) = fphunt_spothole_submit($cfg, $spot, $loginCall, $now);
         fphunt_spot_log($pdo,$user,$spot,$st,$detail,$command,$now);
-        if ($st === 'sent')
+        if ($st === 'sent') {
+            list(, $discordMsg) = fphunt_discord_post(
+                $pdo, $user, $spot, $cfg, $now);
             return array('sent', 'Spotted ' . $call . ' via Spothole as '
                 . $loginCall . ' - other piggies can '
                 . fphunt_brand_word('verb') . ' them now. '
-                . 'It should appear on DXWatch shortly.');
+                . 'It should appear on DXWatch shortly.'
+                . ($discordMsg !== '' ? ' ' . $discordMsg : ''));
+        }
         if ($st === 'rejected')
             return array('rejected', 'Spothole rejected the spot - '
                 . 'not sent. An admin can check the relay log.');
@@ -1404,9 +1546,12 @@ function fphunt_spot_em(PDO $pdo, $user, $spot, $now = null, $cfgOverride = null
             .(fphunt_cluster_echo_is_spot($echo,$call,$freq)
                 ? ', spot echo received).' : ', no echo received).');
         fphunt_spot_log($pdo,$user,$spot,'sent',$detail,$command,$now);
+        list(, $discordMsg) = fphunt_discord_post(
+            $pdo, $user, $spot, $cfg, $now);
         return array('sent', 'Spotted ' . $call . ' to the DX cluster as '
             . $loginCall . ' - other piggies can ' . fphunt_brand_word('verb') . ' them now. '
-            . 'It should appear on DXWatch shortly.');
+            . 'It should appear on DXWatch shortly.'
+            . ($discordMsg !== '' ? ' ' . $discordMsg : ''));
     } catch (Exception $e) {
         @fclose($sock);
         fphunt_spot_log($pdo,$user,$spot,'failed','Relay error: '.$e->getMessage(),$command,$now);
